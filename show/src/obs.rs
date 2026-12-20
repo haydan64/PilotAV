@@ -161,11 +161,12 @@ fn target(app: &Shared) -> Option<Target> {
     let d = app.desk.lock().unwrap();
     let name = d.obs.timeline.as_ref()?;
     let t = d.show.timelines.iter().find(|t| &t.name == name)?;
+    let elapsed = t.position - t.obs_track.as_ref()?.start;
     Some(Target {
         session: d.obs.session,
         sequence: d.obs.sequence,
-        ms: (t.position * 1000.).round() as i64,
-        playing: t.playing,
+        ms: (elapsed.max(0.) * 1000.).round() as i64,
+        playing: t.playing && elapsed >= 0.,
     })
 }
 fn commands(status: &Value, t: Target, force: bool) -> Vec<(&'static str, Value)> {

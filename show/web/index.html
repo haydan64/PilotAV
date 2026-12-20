@@ -394,9 +394,7 @@
             ><button data-mode="stop">■</button
             ><button data-mode="play" class="primary">▶ Play</button
             ><button data-mode="pause">Ⅱ</button
-            ><button data-mode="next">Next cue</button
-            ><button id="obsSync" aria-pressed="false">Sync OBS</button>
-            <small id="obsStatus" role="status"></small>
+            ><button data-mode="next">Next cue</button>
             <span class="space"></span><button id="undo">Undo</button
             ><button id="redo">Redo</button>
           </div>
@@ -411,6 +409,7 @@
               title="Create a track targeting the current fixture selection"
             >
               + Selection</button
+            ><button id="addObs">+ OBS track</button
             ><button id="marker">+ Cue marker</button
             ><span class="space"></span>Zoom<input
               id="zoom"
@@ -566,7 +565,13 @@
         <form id="console">
           <span>›</span
           ><input id="cmd" autocomplete="off" aria-label="Command" /><button>
-            Enter
+            Enter</button
+          ><button
+            type="button"
+            id="clearCmd"
+            title="Clear command and selection without changing fixture levels"
+          >
+            Clear
           </button>
         </form>
         <output id="feedback"></output><small id="last"></small>

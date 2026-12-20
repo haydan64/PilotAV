@@ -487,6 +487,13 @@ submit("record", (r) =>
   }),
 );
 const command = (line) => send({ op: "command", line });
+$("clearCmd").onclick = () => {
+  commandPrefix = "";
+  $("cmd").value = "";
+  selection = [];
+  pickedFixtures();
+  $("cmd").focus();
+};
 submit("console", async () => {
   const draft = $("cmd").value,
     line = sheetCommand(draft, commandPrefix);
@@ -925,20 +932,41 @@ let selectedClip = null,
 const index = () => num("timeline"),
   current = () => state.show.timelines[index()];
 const editTime = (op, data = {}) => send({ op, index: index(), ...data });
-$("obsSync").onclick = async () => {
-  if (state.obs.timeline !== null) return send({ op: "obs", index: null });
+$("addObs").onclick = () => editTime("obsTrack", { track: { start: 0 } });
+async function toggleObs() {
+  const rev = state.rev,
+    i = index(),
+    t = current();
+  if (state.obs.timeline === t.name)
+    return send({ op: "obs", index: null, rev });
+  if (
+    await ask(
+      "Enable live OBS control for " +
+        t.name +
+        "? This moves visible media in Program immediately, even with lighting disarmed.",
+    )
+  ) {
+    return send({ op: "obs", index: i, rev });
+  }
+}
+async function changeObsStart() {
   const rev = state.rev,
     i = index();
-  if (
-    current() &&
-    (await ask(
-      "Sync OBS to " +
-        current().name +
-        "? This immediately controls visible Media and VLC sources in the program scene, even with lighting disarmed. Stop before unlinking to reset playback.",
-    ))
-  )
-    await send({ op: "obs", index: i, rev });
-};
+  const start = await ask(
+    "OBS start time in seconds",
+    String(current().obs_track.start),
+  );
+  if (start === null) return;
+  if (!start.trim() || !Number.isFinite(+start) || +start < 0)
+    return tell("Enter a non-negative start time", true);
+  await send({ op: "obsTrack", index: i, track: { start: +start }, rev });
+}
+async function removeObs() {
+  const rev = state.rev,
+    i = index();
+  if (await ask("Remove this OBS track? OBS playback will stay as-is."))
+    await send({ op: "obsTrack", index: i, track: null, rev });
+}
 $("addTime").onclick = async () => {
   const name = await ask("Timeline name", "");
   if (name && (await editTime("timeline", { name }))) {
@@ -1136,11 +1164,8 @@ function renderTimeline(changed) {
   const t = current(),
     p = t?.position || 0;
   const obs = state.obs,
-    linked = obs.timeline !== null;
-  $("obsSync").disabled = state.user !== "operator" || (!linked && !t);
-  $("obsSync").textContent = linked ? "Unlink OBS" : "Sync OBS";
-  $("obsSync").setAttribute("aria-pressed", String(linked));
-  $("obsStatus").textContent = linked ? obs.timeline + " → " + obs.status : "";
+    linked = !!t && obs.timeline === t.name;
+  $("addObs").disabled = !t || !!t.obs_track || state.user !== "operator";
   $("clock").textContent =
     String(Math.floor(p / 60)).padStart(2, "0") +
     ":" +
@@ -1164,7 +1189,7 @@ function renderTimeline(changed) {
     let duration = Math.max(
       60,
       p + 10,
-      obs.timeline === t.name ? obs.duration + 1 : 0,
+      t.obs_track ? t.obs_track.start + (linked ? obs.duration : 0) + 10 : 0,
     );
     for (const tr of t.tracks)
       for (const c of tr.clips)
@@ -1197,6 +1222,30 @@ function renderTimeline(changed) {
         (m.pause ? " Ⅱ" : "") +
         "</em>";
     html += "</div>";
+    if (t.obs_track) {
+      const disabled = state.user !== "operator" ? "disabled" : "";
+      html += lane(
+        '<label><input type="checkbox" aria-label="Enable live OBS control" id="obsEnabled" ' +
+          (linked ? "checked " : "") +
+          disabled +
+          '>OBS</label><button id="removeObs" title="Remove OBS track" ' +
+          disabled +
+          ">×</button>",
+        "obsLane" + (linked ? " live" : ""),
+      );
+      html +=
+        '<div class="obsMedia" style="left:' +
+        (l + t.obs_track.start * z) +
+        "px;width:" +
+        (linked && obs.duration
+          ? obs.duration * z + "px"
+          : "calc(100% - " + (l + t.obs_track.start * z) + "px)") +
+        '"></div><output><button id="obsStart" title="Set OBS start time" ' +
+        disabled +
+        ">" +
+        t.obs_track.start +
+        ' s</button> <small id="obsStatus"></small></output></div>';
+    }
     t.tracks.forEach((tr, i) => {
       html += lane(
         (expanded.has(i) ? "▾ " : "▸ ") + esc(tr.target),
@@ -1263,7 +1312,22 @@ function renderTimeline(changed) {
     });
     box.innerHTML = html + '<div id="head"></div>';
     $("head").style.height = box.scrollHeight + "px";
+    if (t.obs_track) {
+      $("obsEnabled").onclick = (e) => {
+        e.preventDefault();
+        toggleObs();
+      };
+      $("obsStart").onclick = changeObsStart;
+      $("removeObs").onclick = removeObs;
+    }
   }
+  if (t.obs_track)
+    $("obsStatus").textContent = linked
+      ? obs.status +
+        (obs.duration ? " · " + obs.duration.toFixed(2) + " s" : "")
+      : obs.timeline
+        ? "OBS follows " + obs.timeline
+        : "Program media · Off";
   if ($("head")) $("head").style.left = l + p * z + "px";
 }
 let drag = null;
@@ -1412,7 +1476,7 @@ $("roll").onlostpointercapture = () => {
 };
 $("roll").onclick = (e) => {
   const lane = e.target.closest(".lane");
-  if (!lane) return;
+  if (!lane || lane.classList.contains("obsLane")) return;
   const i = +lane.dataset.tr,
     clip = e.target.closest("[data-clip]");
   const time = Math.max(

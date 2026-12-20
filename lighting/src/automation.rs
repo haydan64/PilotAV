@@ -80,8 +80,14 @@ pub struct Marker {
     pub pause: bool,
     pub repeat: bool,
 }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ObsTrack {
+    pub start: f64,
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Timeline {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obs_track: Option<ObsTrack>,
     pub name: String,
     pub position: f64,
     #[serde(skip)]
@@ -209,6 +215,12 @@ impl Show {
                 || t.markers.iter().any(|m| m.time < 0.)
             {
                 return Err("Check timeline name, position and marker order".into());
+            }
+            if t.obs_track
+                .as_ref()
+                .is_some_and(|track| !track.start.is_finite() || track.start < 0.)
+            {
+                return Err("OBS track start must be a non-negative time".into());
             }
             for track in &t.tracks {
                 let nested = track.target.starts_with('@');
@@ -374,7 +386,7 @@ impl Show {
                     {
                         f64::INFINITY
                     } else {
-                        end.max(t.position)
+                        (end + t.obs_track.as_ref().map_or(0., |track| track.start)).max(t.position)
                     }
                 });
             t.advance_to(dt, false, end)

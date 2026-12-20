@@ -399,14 +399,63 @@ dialog::backdrop {
   outline: 2px solid white;
   outline-offset: -2px;
 }
-#obsSync[aria-pressed="true"] {
-  color: var(--amber);
-  border-color: currentColor;
+.obsLane > b {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: default;
+  padding: 6px;
 }
-#obsStatus {
-  overflow-wrap: anywhere;
-  max-width: 32em;
+.obsLane label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font-weight: 700;
+  cursor: pointer;
 }
+.obsLane button {
+  position: static;
+  height: 28px;
+  padding: 0 5px;
+}
+.obsLane #removeObs {
+  margin-left: auto;
+}
+.obsLane .obsMedia {
+  position: absolute;
+  top: 5px;
+  height: 36px;
+  background: #233345;
+  border: 1px dashed #527091;
+  border-radius: 3px;
+}
+.obsLane.live .obsMedia {
+  background: #254445;
+  border: 1px solid #659994;
+}
+.obsLane output {
+  display: block;
+  position: sticky;
+  left: var(--labels);
+  width: max-content;
+  max-width: 80vw;
+  padding: 13px 9px;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.obsLane.live output {
+  color: #a6ecc7;
+}
+.obsLane {
+  height: 48px;
+}
+.obsLane > b {
+  float: left;
+}
+
 .lane.ruler {
   cursor: ew-resize;
   touch-action: none;

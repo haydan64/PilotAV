@@ -90,6 +90,13 @@ def run(protocol, port, multicast=False):
             edit("magic", index=1, layout=None)
             edit("timeline", name="Act")
             assert request("state")["obs"]["timeline"] is None
+            edit("obs", index=0, status=400)
+            edit("obsTrack", index=0, track=dict(start=-1), status=400)
+            edit("obsTrack", index=0, track=dict(start=2.5))
+            edit("obs", index=0)
+            edit("obsTrack", index=0, track=None)
+            assert request("state")["obs"]["timeline"] is None
+            edit("undo")
             edit("obs", index=0)
             edit("transport", index=0, mode="play")
             time.sleep(.12)
@@ -142,6 +149,8 @@ def run(protocol, port, multicast=False):
             edit("new", name="Second")
             edit("open", name="First", backup=False)
             s = request("state")
+            assert s["show"]["timelines"][0]["obs_track"] == {"start": 2.5}
+            assert s["obs"]["timeline"] is None
             assert len(s["show"]["magic"]) == 1
             assert s["show"]["magic"][0]["items"][0]["x"] == -12034.5
             assert s["show"]["magic"][0]["items"][0]["y"] == 21000

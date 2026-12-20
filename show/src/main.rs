@@ -280,6 +280,10 @@ enum Action {
         index: usize,
         markers: Vec<Marker>,
     },
+    ObsTrack {
+        index: usize,
+        track: Option<automation::ObsTrack>,
+    },
     Obs {
         index: Option<usize>,
     },
@@ -402,6 +406,10 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             let t = s.timelines.remove(*index);
             s.timelines.insert(0, t);
         }
+        ObsTrack { index, track } => {
+            let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
+            t.obs_track = track.clone();
+        }
         Track { index, target } => s
             .timelines
             .get_mut(*index)
@@ -487,8 +495,9 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                     d.show
                         .timelines
                         .get(i)
+                        .filter(|t| t.obs_track.is_some())
                         .map(|t| t.name.clone())
-                        .ok_or_else(|| bad("Timeline missing".into()))
+                        .ok_or_else(|| bad("Add an OBS track first".into()))
                 })
                 .transpose()?;
             d.obs.select(name);
@@ -597,7 +606,12 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             next.validate().map_err(bad)?;
             if matches!(
                 r.action,
-                Track { .. } | Clip { .. } | Timeline { .. } | Markers { .. } | Raise { .. }
+                Track { .. }
+                    | ObsTrack { .. }
+                    | Clip { .. }
+                    | Timeline { .. }
+                    | Markers { .. }
+                    | Raise { .. }
             ) {
                 let old = d.show.timelines.clone();
                 if d.undo.len() >= 40 {
@@ -620,11 +634,16 @@ fn apply(a: &App, r: Request, user: String) -> Api {
         }
     }
     if let Some(name) = &d.obs.timeline {
-        match d.show.timelines.iter().position(|t| &t.name == name) {
+        match d
+            .show
+            .timelines
+            .iter()
+            .position(|t| &t.name == name && t.obs_track.is_some())
+        {
             None => d.obs.select(None),
             Some(i)
                 if matches!(r.action, Undo | Redo)
-                    || matches!(r.action,Transport{index,..} if index==i) =>
+                    || matches!(r.action,Transport{index,..}|ObsTrack{index,..} if index==i) =>
             {
                 d.obs.sequence += 1
             }
