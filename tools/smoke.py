@@ -118,6 +118,37 @@ def run(protocol, port, multicast=False):
             edit("track", index=0, target="Group 1")
             edit("clip", index=0, track=0, clip=dict(start=0, length=10, offset=0, keys={
                 "intensity": [dict(time=0, value=20, curve="Linear"), dict(time=10, value=100, curve="Hold")]}))
+            def tracks():
+                return request("state")["show"]["timelines"][0]["tracks"]
+
+            def track_edit(mode, track=0, status=200, **kwargs):
+                edit("editTrack", index=0, track=track, status=status, edit=dict(mode=mode, **kwargs))
+
+            original = tracks()
+            rev = request("state")["rev"]
+            track_edit("moveUp", status=400)
+            track_edit("delete", track=42, status=400)
+            track_edit("duplicate")
+            assert tracks() == original * 2
+            request("action", dict(rev=rev, action=dict(op="editTrack", index=0,
+                                                       track=0, edit=dict(mode="delete"))), 409)
+            track_edit("retarget", 1, target="21")
+            track_edit("moveUp", 1)
+            assert tracks()[0]["target"] == "21"
+            track_edit("moveDown")
+            track_edit("clear", 1)
+            assert not tracks()[1]["clips"] and tracks()[0] == original[0]
+            edit("undo")
+            assert tracks()[1]["clips"] == original[0]["clips"]
+            track_edit("delete", 1)
+            assert tracks() == original
+            track_edit("delete")
+            assert tracks() == []
+            edit("undo")
+            assert tracks() == original
+            edit("redo")
+            assert tracks() == []
+            edit("undo")
             stroke = dict(start=1, length=2, offset=0, keys={
                 "red": [dict(time=0, value=0, curve="Linear"), dict(time=3, value=100, curve="Linear")]})
             edit("brush", index=0, track=0, clip=stroke, spread=0, reverse=False)

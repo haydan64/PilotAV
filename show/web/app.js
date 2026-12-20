@@ -296,6 +296,7 @@ function connection(ok) {
   ])
     el.inert = !ok;
   if (!ok) {
+    closeTimelineMenu();
     for (const modal of all("dialog[open]")) modal.close("cancel");
     $("cmd").value = "";
     commandPrefix = "";
@@ -1110,7 +1111,11 @@ all("[data-mode]").forEach(
 );
 for (const op of ["undo", "redo"])
   $(op).onclick = async () => {
-    if (await send({ op })) resetClip();
+    if (await send({ op })) {
+      expanded.clear();
+      resetClip();
+      renderTimeline(true);
+    }
   };
 $("marker").onclick = async () => {
   const t = current();
@@ -1257,6 +1262,7 @@ function paint(c) {
   return "linear-gradient(90deg," + stops.join(",") + ")";
 }
 function renderTimeline(changed) {
+  if (changed) closeTimelineMenu();
   const box = $("roll"),
     z = num("zoom"),
     l = num("labels");
@@ -1357,8 +1363,12 @@ function renderTimeline(changed) {
     }
     t.tracks.forEach((tr, i) => {
       html += lane(
-        (expanded.has(i) ? "▾ " : "▸ ") + esc(tr.target),
-        "",
+        '<button type="button" class="trackMenuButton" aria-haspopup="menu" aria-label="Track ' +
+          (i + 1) +
+          ' actions" title="Track actions">⋯</button>' +
+          (expanded.has(i) ? "▾ " : "▸ ") +
+          esc(tr.target),
+        "trackLane",
         'data-tr="' + i + '"',
       );
       tr.clips.forEach((c, j) => {
@@ -1590,6 +1600,12 @@ $("roll").onlostpointercapture = () => {
 $("roll").onclick = (e) => {
   const lane = e.target.closest(".lane");
   if (!lane || lane.classList.contains("obsLane")) return;
+  const menuButton = e.target.closest(".trackMenuButton");
+  if (menuButton) {
+    const rect = menuButton.getBoundingClientRect();
+    openTimelineMenu(menuButton, rect.left, rect.bottom);
+    return;
+  }
   const i = +lane.dataset.tr,
     clip = e.target.closest("[data-clip]");
   const time = Math.max(
@@ -1616,6 +1632,7 @@ $("roll").onclick = (e) => {
 document.addEventListener("keydown", (e) => {
   if (
     !online ||
+    !$("timelineMenu").hidden ||
     $("newTracks").open ||
     $("msCreate").open ||
     $("patchDialog").open ||
@@ -1831,3 +1848,301 @@ function installTrackDialog() {
     }
   };
 }
+
+function closeTimelineMenu(restoreFocus = false) {
+  const menu = $("timelineMenu");
+  if (menu.hidden) return;
+  menu.hidden = true;
+  if (restoreFocus) menu.trigger?.focus({ preventScroll: true });
+  menu.trigger = null;
+  menu.replaceChildren();
+}
+function openTimelineMenu(target, x, y) {
+  if (!online || busy || view !== "Timeline") return;
+  const menu = $("timelineMenu"),
+    lane = target.closest(".lane"),
+    t = current(),
+    rev = state.rev,
+    ti = index();
+  const operator = state.user === "operator",
+    live = state.playing[ti];
+  const i = Number(lane?.dataset.tr),
+    track = t?.tracks[i];
+  const rect = lane?.getBoundingClientRect(),
+    header = target.closest("b");
+  const time =
+    header || !rect
+      ? t?.position
+      : Math.max(
+          0,
+          Math.round(((x - rect.left - num("labels")) * 100) / num("zoom")) /
+            100,
+        );
+  const button = target.closest("[data-clip]");
+  const j = button ? +button.dataset.clip : -1,
+    clip = track?.clips[j];
+  closeTimelineMenu();
+  menu.trigger =
+    target.closest("button") || lane?.querySelector(".trackMenuButton");
+  const section = (text) => {
+    const heading = document.createElement("strong");
+    heading.textContent = text;
+    heading.title = text;
+    menu.append(heading);
+  };
+  const item = (label, run, enabled = true, danger = false) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.textContent = label;
+    b.disabled = !enabled;
+    if (danger) b.className = "danger";
+    b.onclick = () => {
+      closeTimelineMenu();
+      if (state.rev !== rev || index() !== ti || !online)
+        return tell("Timeline changed. Open the menu again.", true);
+      run();
+    };
+    menu.append(b);
+  };
+  async function editTrack(mode) {
+    const edit = { mode },
+      name = "track " + (i + 1) + " (" + track.target + ")";
+    const count =
+      track.clips.length + " clip" + (track.clips.length === 1 ? "" : "s");
+    if (mode === "retarget") {
+      const value = await ask(
+        "Channel, group, or @timeline for " + name,
+        track.target,
+      );
+      if (!value?.trim() || value.trim() === track.target) return;
+      edit.target = value.trim();
+    }
+    const question =
+      mode === "delete"
+        ? "Delete " + name + " and its " + count + "?"
+        : mode === "clear"
+          ? "Remove " + count + " from " + name + "?"
+          : live
+            ? "Apply this track change?"
+            : "";
+    if (
+      question &&
+      !(await ask(
+        question +
+          (live
+            ? " This timeline is playing and output may change immediately."
+            : ""),
+      ))
+    )
+      return;
+    if (await send({ op: "editTrack", index: ti, track: i, edit, rev })) {
+      expanded.clear();
+      const next = i + ({ duplicate: 1, moveDown: 1, moveUp: -1 }[mode] || 0);
+      $("track").value = Math.min(next, current().tracks.length - 1);
+      resetClip();
+      renderTimeline(true);
+      tell(
+        ({
+          delete: "Track deleted",
+          duplicate: "Track duplicated",
+          clear: "Clips cleared",
+          retarget: "Track target changed",
+        }[mode] || "Track moved") + " · Undo available",
+      );
+    }
+  }
+  function selectClip() {
+    loadClip(clip, i, j);
+    renderTimeline(true);
+  }
+  async function place(c, start, remove = null) {
+    const overlaps =
+      c &&
+      track.clips.some(
+        (old) => old.start < start + c.length && old.start + old.length > start,
+      );
+    if (
+      (overlaps || live) &&
+      !(await ask(
+        (overlaps ? "This will overwrite overlapping clips. " : "") +
+          (live ? "Playback is active. " : "") +
+          "Apply the edit?",
+      ))
+    )
+      return;
+    if (
+      await send({
+        op: "clip",
+        index: ti,
+        track: i,
+        rev,
+        remove,
+        clip: c ? { ...c, start } : null,
+      })
+    ) {
+      $("track").value = i;
+      resetClip();
+      renderTimeline(true);
+    }
+  }
+  if (lane?.classList.contains("obsLane")) {
+    section("OBS · Program media");
+    item(
+      state.obs.timeline === t.name
+        ? "Disable OBS control"
+        : "Enable OBS control…",
+      toggleObs,
+      operator,
+    );
+    item("Set start time…", changeObsStart, operator);
+    item("Delete OBS track…", removeObs, operator, true);
+  } else if (track) {
+    if (clip) {
+      section("Clip · " + clip.start.toFixed(2) + " s");
+      item("Edit clip", selectClip);
+      item("Copy clip", () => {
+        clipboard = { ...clip };
+        tell("Clip copied");
+      });
+      item(
+        "Duplicate clip",
+        () => place(clip, clip.start + clip.length),
+        operator,
+      );
+      item(
+        "Split here",
+        async () => {
+          if (live && !(await ask("Split during playback?"))) return;
+          if (
+            await send({
+              op: "clip",
+              index: ti,
+              track: i,
+              rev,
+              clip: {
+                ...clip,
+                start: time,
+                offset: clip.offset + (time - clip.start),
+                length: clip.start + clip.length - time,
+              },
+            })
+          ) {
+            resetClip();
+            renderTimeline(true);
+          }
+        },
+        operator && time > clip.start && time < clip.start + clip.length,
+      );
+      item("Delete clip", () => place(null, 0, j), operator, true);
+    } else {
+      section("At " + time.toFixed(2) + " s");
+      item(
+        "New clip here",
+        () => {
+          $("brushDone").click();
+          $("track").value = i;
+          resetClip();
+          $("start").value = time;
+          renderTimeline(true);
+          $("length").focus();
+        },
+        operator,
+      );
+      item(
+        "Paste clip here",
+        () => place(clipboard, time),
+        operator &&
+          !!clipboard &&
+          track.target.startsWith("@") ===
+            (Object.keys(clipboard.keys).length === 0),
+      );
+    }
+    section("Track " + (i + 1) + " · " + track.target);
+    item(
+      expanded.has(i) ? "Collapse parameters" : "Expand parameters",
+      () => {
+        if (!expanded.delete(i)) expanded.add(i);
+        renderTimeline(true);
+      },
+      track.clips.some((c) => Object.keys(c.keys).length),
+    );
+    item("Change target…", () => editTrack("retarget"), operator);
+    item("Duplicate track", () => editTrack("duplicate"), operator);
+    item("Move up", () => editTrack("moveUp"), operator && i > 0);
+    item(
+      "Move down",
+      () => editTrack("moveDown"),
+      operator && i + 1 < t.tracks.length,
+    );
+    item(
+      "Clear clips…",
+      () => editTrack("clear"),
+      operator && !!track.clips.length,
+      true,
+    );
+    item("Delete track…", () => editTrack("delete"), operator, true);
+  } else {
+    section(t?.name || "Timeline");
+    if (lane?.classList.contains("ruler"))
+      item(
+        "Seek to " + time.toFixed(2) + " s",
+        () => editTime("transport", { mode: "seek", position: time }),
+        operator,
+      );
+    item("New tracks…", () => $("addTrack").click(), operator && !!t);
+    item("New timeline…", () => $("addTime").click(), operator);
+    item(
+      "Undo",
+      () => $("undo").click(),
+      operator && !state.playing.some(Boolean),
+    );
+    item(
+      "Redo",
+      () => $("redo").click(),
+      operator && !state.playing.some(Boolean),
+    );
+  }
+  menu.hidden = false;
+  menu.style.left =
+    Math.max(6, Math.min(innerWidth - menu.offsetWidth - 6, x)) + "px";
+  menu.style.top =
+    Math.max(6, Math.min(innerHeight - menu.offsetHeight - 6, y)) + "px";
+  menu.scrollTop = 0;
+  menu.querySelector("button:enabled")?.focus({ preventScroll: true });
+}
+$("roll").oncontextmenu = (e) => {
+  e.preventDefault();
+  openTimelineMenu(e.target, e.clientX, e.clientY);
+};
+$("timelineMenu").onkeydown = (e) => {
+  const choices = Array.from(
+      e.currentTarget.querySelectorAll("button:enabled"),
+    ),
+    i = choices.indexOf(document.activeElement);
+  if (e.key === "Escape" || e.key === "Tab") {
+    closeTimelineMenu(true);
+    if (e.key === "Escape") e.preventDefault();
+  } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+    e.preventDefault();
+    const pos =
+      e.key === "Home"
+        ? 0
+        : e.key === "End"
+          ? choices.length - 1
+          : (i + (e.key === "ArrowDown" ? 1 : -1) + choices.length) %
+            choices.length;
+    choices[pos]?.focus();
+  }
+  e.stopPropagation();
+};
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    if (!e.target.closest("#timelineMenu")) closeTimelineMenu();
+  },
+  true,
+);
+$("roll").addEventListener("scroll", () => closeTimelineMenu());
+window.addEventListener("resize", () => closeTimelineMenu());
+window.addEventListener("blur", () => closeTimelineMenu());

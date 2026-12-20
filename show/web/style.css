@@ -980,3 +980,63 @@ dialog::backdrop {
     grid-column: 1/-1;
   }
 }
+
+.trackLane > b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 38px;
+}
+.lane button.trackMenuButton {
+  right: 4px;
+  top: 7px;
+  width: 29px;
+  height: 30px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 18px;
+  color: var(--accent);
+}
+.lane button.trackMenuButton:hover,
+.lane button.trackMenuButton:focus-visible {
+  background: #39434b;
+  border-color: #63747e;
+}
+#timelineMenu {
+  position: fixed;
+  z-index: 50;
+  width: min(244px, calc(100vw - 12px));
+  max-height: calc(100dvh - 12px);
+  overflow: auto;
+  background: #202125;
+  border: 1px solid #505359;
+  padding: 5px;
+  box-shadow: 0 10px 32px #0009;
+}
+#timelineMenu strong {
+  display: block;
+  padding: 8px 10px;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+#timelineMenu button + strong {
+  border-top: 1px solid #44464b;
+  margin-top: 4px;
+}
+#timelineMenu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 6px 10px;
+}
+#timelineMenu button.danger {
+  color: #ffa794;
+}
+#timelineMenu button:enabled:hover,
+#timelineMenu button:focus-visible {
+  background: #35444f;
+}

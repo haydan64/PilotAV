@@ -218,6 +218,16 @@ struct Request {
     action: Action,
 }
 #[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+enum TrackEdit {
+    Delete,
+    Duplicate,
+    Clear,
+    MoveUp,
+    MoveDown,
+    Retarget { target: String },
+}
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Action {
     MagicColor {
@@ -268,6 +278,11 @@ enum Action {
     },
     Timeline {
         name: String,
+    },
+    EditTrack {
+        index: usize,
+        track: usize,
+        edit: TrackEdit,
     },
     Tracks {
         index: usize,
@@ -488,6 +503,35 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
         ObsTrack { index, track } => {
             let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
             t.obs_track = track.clone();
+        }
+        EditTrack { index, track, edit } => {
+            let tracks = &mut s
+                .timelines
+                .get_mut(*index)
+                .ok_or("Timeline missing")?
+                .tracks;
+            let i = *track;
+            if i >= tracks.len() {
+                return Err("Track missing".into());
+            }
+            match edit {
+                TrackEdit::Delete => {
+                    tracks.remove(i);
+                }
+                TrackEdit::Duplicate => tracks.insert(i + 1, tracks[i].clone()),
+                TrackEdit::Clear => tracks[i].clips.clear(),
+                TrackEdit::MoveUp if i > 0 => tracks.swap(i, i - 1),
+                TrackEdit::MoveDown if i + 1 < tracks.len() => tracks.swap(i, i + 1),
+                TrackEdit::Retarget { target } => {
+                    if target.trim().is_empty()
+                        || (!target.starts_with('@') && s.patch.select(target, &[])?.is_empty())
+                    {
+                        return Err("Choose a track target".into());
+                    }
+                    tracks[i].target.clone_from(target);
+                }
+                _ => return Err("Cannot move past the end of the track list".into()),
+            }
         }
         Tracks {
             index,
@@ -714,6 +758,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 r.action,
                 Track { .. }
                     | Tracks { .. }
+                    | EditTrack { .. }
                     | Brush { .. }
                     | ObsTrack { .. }
                     | Clip { .. }
