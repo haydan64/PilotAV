@@ -269,6 +269,11 @@ enum Action {
     Timeline {
         name: String,
     },
+    Tracks {
+        index: usize,
+        targets: Vec<String>,
+        obs: bool,
+    },
     Track {
         index: usize,
         target: String,
@@ -484,6 +489,33 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
             t.obs_track = track.clone();
         }
+        Tracks {
+            index,
+            targets,
+            obs,
+        } => {
+            let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
+            if targets.len() + usize::from(*obs) > 1024 || (targets.is_empty() && !*obs) {
+                return Err("Choose 1–1024 tracks".into());
+            }
+            if *obs {
+                if t.obs_track.is_some() {
+                    return Err("This timeline already has an OBS track".into());
+                }
+                t.obs_track = Some(automation::ObsTrack { start: 0. });
+            }
+            for target in targets {
+                if target.trim().is_empty()
+                    || (!target.starts_with('@') && s.patch.select(target, &[])?.is_empty())
+                {
+                    return Err("Choose a track target".into());
+                }
+                t.tracks.push(automation::Track {
+                    target: target.clone(),
+                    clips: vec![],
+                });
+            }
+        }
         Track { index, target } => s
             .timelines
             .get_mut(*index)
@@ -681,6 +713,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             if matches!(
                 r.action,
                 Track { .. }
+                    | Tracks { .. }
                     | Brush { .. }
                     | ObsTrack { .. }
                     | Clip { .. }
@@ -734,6 +767,25 @@ fn apply(a: &App, r: Request, user: String) -> Api {
         fs::write(a.directory.join("last"), name).map_err(|e| bad(e.to_string()))?
     }
     Ok(Json(json!({"selection":selection})))
+}
+#[derive(Deserialize)]
+struct SelectionQuery {
+    expression: String,
+    selection: Vec<u32>,
+}
+async fn resolve_selection(
+    State(a): State<Shared>,
+    h: HeaderMap,
+    Json(query): Json<SelectionQuery>,
+) -> Api {
+    authorize(&a, &h)?;
+    let d = a.desk.lock().unwrap();
+    let ids = d
+        .show
+        .patch
+        .select(&query.expression, &query.selection)
+        .map_err(bad)?;
+    Ok(Json(json!({"ids":ids})))
 }
 async fn action(State(a): State<Shared>, h: HeaderMap, Json(r): Json<Request>) -> Api {
     let user = authorize(&a, &h)?;
@@ -967,6 +1019,7 @@ async fn main() {
         .route("/login", post(login))
         .route("/state", get(state))
         .route("/files", get(files))
+        .route("/resolve", post(resolve_selection))
         .route("/action", post(action))
         .with_state(a);
     axum::serve(listener, app).await.unwrap();

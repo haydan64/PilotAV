@@ -406,17 +406,12 @@
             ><button id="redo">Redo</button>
           </div>
           <div class="bar">
-            <input
-              id="target"
-              placeholder="Channel or Group 1"
-              title="Channel, Group 1 or @Timeline name"
-            /><button id="addTrack">+ Track</button
+            <button id="addTrack" class="primary">+ Tracks…</button
             ><button
               id="selectionTrack"
-              title="Create a track targeting the current fixture selection"
+              title="One shared track for all selected fixtures"
             >
-              + Selection</button
-            ><button id="addObs">+ OBS track</button
+              + Shared track</button
             ><button id="marker">+ Cue marker</button
             ><select id="brushTool" aria-label="Timeline tool">
               <option value="select">Select</option>
@@ -658,6 +653,26 @@
         <output id="feedback"></output><small id="last"></small>
       </footer>
     </main>
+    <dialog id="newTracks">
+      <form id="tracksForm">
+        <div class="row">
+          <h2>New tracks</h2>
+          <span class="space"></span><small id="tracksTimeline"></small>
+        </div>
+        <div id="batchRows"></div>
+        <div class="row">
+          <button type="button" id="batchMore">+ Row</button
+          ><span class="space"></span
+          ><button type="button" id="batchShared">Combine selection</button>
+        </div>
+        <output id="batchError" role="alert"></output>
+        <div class="row">
+          <strong id="batchTotal"></strong><span class="space"></span
+          ><button type="button" id="batchCancel">Cancel</button
+          ><button class="primary" id="batchAdd" type="submit">Add</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="patchDialog">
       <form id="editPatch">
         <h2>Selected fixtures</h2>

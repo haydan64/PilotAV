@@ -264,3 +264,72 @@ fn unassigned_channels_keep_their_model_and_do_not_emit() {
     assert_eq!(&s.patch.render(&s.evaluate().0)[&3][..3], &[255; 3]);
     assert!(s.patch.fixtures[&51].unassigned());
 }
+
+#[test]
+fn obs_track_extends_empty_timeline_by_start_and_duration() {
+    let mut s = rig();
+    s.timelines.push(Timeline {
+        name: "Video".into(),
+        obs_track: Some(ObsTrack { start: 2.5 }),
+        playing: true,
+        ..Default::default()
+    });
+    s.tick_with_media(4., Some(("Video", 3.)));
+    assert!(s.timelines[0].playing);
+    s.tick_with_media(2., Some(("Video", 3.)));
+    assert!(!s.timelines[0].playing);
+    assert_eq!(s.timelines[0].position, 5.5);
+}
+#[test]
+fn brush_keeps_trimmed_source_time_and_other_parameters() {
+    let original = Clip {
+        start: 1.,
+        length: 5.,
+        offset: 2.,
+        keys: [(
+            "red".into(),
+            vec![
+                Key {
+                    time: 0.,
+                    value: 0.,
+                    curve: Curve::Linear,
+                },
+                Key {
+                    time: 10.,
+                    value: 100.,
+                    curve: Curve::Linear,
+                },
+            ],
+        )]
+        .into(),
+    };
+    let mut tr = Track {
+        target: "21".into(),
+        clips: vec![original],
+    };
+    tr.paint(Clip {
+        start: 2.,
+        length: 2.,
+        offset: 0.,
+        keys: [(
+            "intensity".into(),
+            vec![Key {
+                time: 0.,
+                value: 70.,
+                curve: Curve::Hold,
+            }],
+        )]
+        .into(),
+    });
+    assert_eq!(tr.clips.len(), 3);
+    for clip in &tr.clips {
+        assert_eq!(
+            sample(&clip.keys["red"], clip.offset),
+            Some((clip.start + 1.) * 10.)
+        );
+    }
+    assert_eq!(
+        sample(&tr.clips[1].keys["intensity"], tr.clips[1].offset),
+        Some(70.)
+    );
+}

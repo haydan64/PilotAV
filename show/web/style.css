@@ -935,3 +935,48 @@ dialog::backdrop {
   left: 0;
   border: 0;
 }
+
+#newTracks {
+  width: min(670px, 96vw);
+}
+#tracksForm {
+  gap: 12px;
+}
+#batchRows {
+  overflow: auto;
+  max-height: 52vh;
+}
+.batchRow {
+  display: grid;
+  grid-template-columns: 74px minmax(110px, 1fr) minmax(110px, 1.4fr) 32px;
+  align-items: end;
+  gap: 6px 10px;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--line);
+}
+.batchRow small {
+  grid-column: 3/-1;
+  color: var(--accent);
+}
+.batchRow small.err,
+#batchError {
+  color: #ff9383;
+}
+.batchRow input,
+.batchRow select {
+  width: 100%;
+}
+#batchError:empty {
+  display: none;
+}
+@media (max-width: 500px) {
+  .batchRow {
+    grid-template-columns: 64px 1fr 32px;
+  }
+  .batchTarget {
+    grid-column: 1/3;
+  }
+  .batchRow small {
+    grid-column: 1/-1;
+  }
+}

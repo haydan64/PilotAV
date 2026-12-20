@@ -191,8 +191,8 @@ function updateSelectionLabels() {
   drawParameters();
   $("selected").title = summary;
   $("cueSelection").textContent = summary;
-  $("selectionTrack").textContent = "+ Selection (" + selection.length + ")";
-  $("selectionTrack").title = summary;
+  $("selectionTrack").textContent = "+ Shared track (" + selection.length + ")";
+  $("selectionTrack").title = "One track for " + summary;
   $("selectionTrack").disabled =
     !selection.length ||
     state.user !== "operator" ||
@@ -362,6 +362,7 @@ async function send(action, sheet = val("sheet") || "Main") {
         "arm",
         "record",
         "track",
+        "tracks",
         "clip",
         "brush",
         "editPatch",
@@ -1040,7 +1041,7 @@ let selectedClip = null,
 const index = () => num("timeline"),
   current = () => state.show.timelines[index()];
 const editTime = (op, data = {}) => send({ op, index: index(), ...data });
-$("addObs").onclick = () => editTime("obsTrack", { track: { start: 0 } });
+
 async function toggleObs() {
   const rev = state.rev,
     i = index(),
@@ -1102,7 +1103,7 @@ async function addTrack(target) {
     renderTimeline(true);
   }
 }
-$("addTrack").onclick = () => addTrack(val("target") || selection.join(" + "));
+installTrackDialog();
 $("selectionTrack").onclick = () => addTrack(selection.join(" + "));
 all("[data-mode]").forEach(
   (b) => (b.onclick = () => editTime("transport", { mode: b.dataset.mode })),
@@ -1273,7 +1274,7 @@ function renderTimeline(changed) {
     p = t?.position || 0;
   const obs = state.obs,
     linked = !!t && obs.timeline === t.name;
-  $("addObs").disabled = !t || !!t.obs_track || state.user !== "operator";
+  $("addTrack").disabled = !t || state.user !== "operator";
   $("clock").textContent =
     String(Math.floor(p / 60)).padStart(2, "0") +
     ":" +
@@ -1615,6 +1616,7 @@ $("roll").onclick = (e) => {
 document.addEventListener("keydown", (e) => {
   if (
     !online ||
+    $("newTracks").open ||
     $("msCreate").open ||
     $("patchDialog").open ||
     $("blind").open ||
@@ -1646,3 +1648,186 @@ sync();
 setInterval(() => {
   if (token) sync();
 }, 250);
+
+function installTrackDialog() {
+  const dialog = $("newTracks"),
+    rows = $("batchRows");
+  let selected = [],
+    timeline,
+    revision,
+    firstTrack;
+  const kinds = [
+    ["channel", "Channel"],
+    ["group", "Group"],
+    ["shared", "Shared target"],
+    ["timeline", "Nested timeline"],
+    ["obs", "OBS program"],
+  ];
+  function addRow(kind = "channel", target = "") {
+    const row = document.createElement("div");
+    row.className = "batchRow";
+    row.innerHTML =
+      '<label>Count<input aria-label="Track count" type="number" min="1" max="1024" required value="1"></label><label>Type<select aria-label="Track type"></select></label><label class="batchTarget">Target<input aria-label="Track target"></label><button type="button" title="Remove row" aria-label="Remove row">×</button><small></small>';
+    const type = row.querySelector("select"),
+      count = row.querySelector("input"),
+      field = row.querySelector(".batchTarget");
+    type.replaceChildren(...kinds.map(([id, label]) => new Option(label, id)));
+    type.value = kind;
+    function configure(value) {
+      let input = document.createElement("input");
+      if (type.value === "timeline") {
+        input = document.createElement("select");
+        input.replaceChildren(
+          ...state.show.timelines
+            .filter((_, i) => i !== timeline)
+            .map((t) => new Option(t.name, t.name)),
+        );
+      } else if (type.value === "obs") {
+        input.disabled = true;
+        input.value = "Program media";
+      } else {
+        input.value = value;
+        input.placeholder =
+          type.value === "shared" ? "1 + 3 or Group 2" : "First number";
+        if (type.value !== "shared") {
+          input.type = "number";
+          input.min = type.value === "channel" ? 1 : 0;
+          input.step = 1;
+        }
+      }
+      input.required = true;
+      input.setAttribute("aria-label", "Track target");
+      field.replaceChildren("Target", input);
+      count.disabled = type.value === "obs";
+      if (count.disabled) count.value = 1;
+    }
+    type.onchange = () => {
+      configure("");
+      preview();
+    };
+    row.querySelector("button").onclick = () => {
+      row.remove();
+      preview();
+    };
+    configure(target);
+    rows.append(row);
+  }
+  function preview() {
+    const targets = [];
+    let obs = 0,
+      problem = "",
+      total = 0;
+    const patch = state.show.patch;
+    for (const row of rows.children) {
+      const kind = row.querySelector("select").value,
+        n = +row.querySelector("input").value,
+        value = row.querySelector(".batchTarget").lastElementChild.value.trim();
+      let note = "",
+        error = "";
+      total += n;
+      if (!Number.isInteger(n) || n < 1 || total > 1024)
+        error = "Choose 1–1024 tracks per batch";
+      else if (kind === "obs") {
+        if (++obs > 1 || state.show.timelines[timeline]?.obs_track)
+          error = "Only one OBS track per timeline";
+        note = "Starts at zero · off until enabled";
+      } else if (!value) error = "Choose a target";
+      else if (kind === "channel" || kind === "group") {
+        const start = Number(value),
+          group = kind === "group";
+        for (let id = start; id < start + n; id++) {
+          const entry = group ? patch.groups[id] : patch.fixtures[id];
+          if (!entry) {
+            error = (group ? "Group " : "Channel ") + id + " missing";
+            break;
+          }
+          if (id === start)
+            note = group
+              ? entry.length + " members"
+              : entry.label || entry.model || entry.profile;
+          targets.push((group ? "Group " : "") + id);
+        }
+        if (n > 1) note = "From " + start + " through " + (start + n - 1);
+      } else {
+        note =
+          kind === "timeline"
+            ? "Nested playback"
+            : "One target expression per track";
+        for (let i = 0; i < n; i++)
+          targets.push((kind === "timeline" ? "@" : "") + value);
+      }
+      const status = row.querySelector("small");
+      status.textContent = error || note;
+      status.classList.toggle("err", !!error);
+      problem ||= error;
+    }
+    $("batchTotal").textContent = total + " track" + (total === 1 ? "" : "s");
+    $("batchAdd").disabled = !total || !!problem || busy;
+    $("batchError").textContent = "";
+    return { targets, obs: !!obs };
+  }
+  rows.oninput = preview;
+  $("batchMore").onclick = () => {
+    addRow();
+    preview();
+    rows.scrollTop = rows.scrollHeight;
+  };
+  $("batchShared").onclick = () => {
+    rows.replaceChildren();
+    addRow("shared", channelExpression(selected));
+    preview();
+  };
+  $("batchCancel").onclick = () => dialog.close();
+  $("addTrack").onclick = async () => {
+    if (!current() || dialog.open) return;
+    timeline = index();
+    revision = state.rev;
+    firstTrack = current().tracks.length;
+    selected = selection.slice();
+    const expression = val("cmd");
+    if (
+      expression &&
+      /^(?:\d+|group\b|all\b|[+-])/i.test(expression) &&
+      !/\b(at|full|out|set|color|home|record|release)\b/i.test(expression)
+    ) {
+      try {
+        selected = (await api("resolve", { expression, selection: selected }))
+          .ids;
+      } catch (e) {
+        tell(e.message, true);
+        return;
+      }
+    }
+    if (state.rev !== revision || index() !== timeline)
+      return tell("Timeline changed. Open Tracks again.", true);
+    $("tracksTimeline").textContent = current().name;
+    rows.replaceChildren();
+    if (selected.length)
+      for (const id of selected) addRow("channel", String(id));
+    else addRow();
+    $("batchShared").hidden = selected.length < 2;
+    preview();
+    dialog.showModal();
+    rows.scrollTop = 0;
+    if (!$("batchAdd").disabled) $("batchAdd").focus();
+  };
+  $("tracksForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const batch = preview();
+    if ($("batchAdd").disabled) return;
+    $("batchAdd").disabled = true;
+    if (
+      await send({ op: "tracks", index: timeline, rev: revision, ...batch })
+    ) {
+      dialog.close();
+      if (batch.targets.length) {
+        $("track").value = firstTrack;
+        resetClip();
+        renderTimeline(true);
+      }
+    } else {
+      $("batchAdd").disabled = false;
+      $("batchError").textContent = $("feedback").textContent;
+    }
+  };
+}

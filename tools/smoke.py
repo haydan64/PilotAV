@@ -108,6 +108,13 @@ def run(protocol, port, multicast=False):
             edit("transport", index=0, mode="stop")
             edit("arm", enable=False)
             assert request("state")["obs"]["timeline"] is None
+            assert request("resolve", dict(expression="23 + 21 Thru 22", selection=[]))["ids"] == [23, 21, 22]
+            edit("tracks", index=0, targets=["21","999"], obs=False, status=400)
+            assert not request("state")["show"]["timelines"][0]["tracks"]
+            edit("tracks", index=0, targets=["23","21","22"], obs=False)
+            assert [t["target"] for t in request("state")["show"]["timelines"][0]["tracks"]] == ["23","21","22"]
+            edit("undo")
+            assert not request("state")["show"]["timelines"][0]["tracks"]
             edit("track", index=0, target="Group 1")
             edit("clip", index=0, track=0, clip=dict(start=0, length=10, offset=0, keys={
                 "intensity": [dict(time=0, value=20, curve="Linear"), dict(time=10, value=100, curve="Hold")]}))
