@@ -222,7 +222,9 @@
             ><button data-mode="play" class="primary">▶ Play</button
             ><button data-mode="pause">Ⅱ</button
             ><button data-mode="next">Next cue</button
-            ><span class="space"></span><button id="undo">Undo</button
+            ><button id="obsSync" aria-pressed="false">Sync OBS</button>
+            <small id="obsStatus" role="status"></small>
+            <span class="space"></span><button id="undo">Undo</button
             ><button id="redo">Redo</button>
           </div>
           <div class="bar">
@@ -361,7 +363,7 @@
           <div class="bar">
             <b id="net"></b><span id="packets"></span><span class="space"></span
             ><button id="arm">Enable output</button
-            ><button id="safe">Disarm</button>
+            ><button id="safe">Disarm all</button>
           </div>
           <div class="bar">
             <form id="route" class="row">

@@ -91,6 +91,9 @@ pub struct Timeline {
 }
 impl Timeline {
     pub fn advance(&mut self, dt: f64, next: bool) {
+        self.advance_to(dt, next, 0.);
+    }
+    fn advance_to(&mut self, dt: f64, next: bool, media_end: f64) {
         let i = self.markers.partition_point(|m| m.time <= self.position);
         if next {
             if let Some(m) = self.markers.get(i) {
@@ -109,7 +112,7 @@ impl Timeline {
             .iter()
             .filter_map(|t| t.clips.last())
             .map(Clip::end)
-            .fold(0., f64::max)
+            .fold(media_end, f64::max)
             .max(self.markers.last().map_or(0., |m| m.time));
         // A delayed tick can cross several non-stopping markers.
         let target = self.position + dt;
@@ -351,11 +354,27 @@ impl Show {
                 .any(|c| c.elapsed < c.cue.delay + c.cue.fade)
     }
     pub fn tick(&mut self, dt: f64) {
+        self.tick_with_media(dt, None);
+    }
+    /// Extend a timeline to include media that lives outside the saved show.
+    pub fn tick_with_media(&mut self, dt: f64, media: Option<(&str, f64)>) {
         for call in &mut self.calls {
             call.elapsed += dt
         }
         for t in &mut self.timelines {
-            t.advance(dt, false)
+            let end = media
+                .filter(|(name, _)| *name == t.name)
+                .map_or(0., |(_, end)| {
+                    if end == 0.
+                        && t.tracks.iter().all(|track| track.clips.is_empty())
+                        && t.markers.is_empty()
+                    {
+                        f64::INFINITY
+                    } else {
+                        end.max(t.position)
+                    }
+                });
+            t.advance_to(dt, false, end)
         }
     }
     pub fn go(&mut self, sheet: &str, n: u32) -> Result<()> {

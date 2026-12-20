@@ -97,7 +97,11 @@ async function sync(force = false) {
   try {
     const data = await api("state");
     if (busy) return;
-    const changed = !online || data.rev !== state?.rev || force;
+    const changed =
+      !online ||
+      data.rev !== state?.rev ||
+      data.obs.duration !== state?.obs?.duration ||
+      force;
     if (!online || data.name !== state?.name) {
       selection = [];
       resetClip();
@@ -409,8 +413,15 @@ function draw(changed, frameChanged = true) {
   const { show, values, owners, armed, user } = state;
   $("file").textContent = state.name + " ▾";
   $("file").disabled = user !== "operator";
-  $("mode").textContent = armed ? "● LIVE" : "◆ SANDBOX";
-  $("mode").className = armed ? "live" : "";
+  const obsActive = state.obs.timeline !== null;
+  $("mode").textContent = obsActive
+    ? armed
+      ? "● DMX + OBS"
+      : "● OBS LIVE"
+    : armed
+      ? "● LIVE"
+      : "◆ SANDBOX";
+  $("mode").className = armed || obsActive ? "live" : "";
   $("manage").disabled = armed || !selection.length || user !== "operator";
   $("selected").textContent = selection.length + " selected";
   $("last").textContent = user + " / " + state.last;
@@ -667,7 +678,13 @@ function renderStatus() {
       statusTable(
         ["Lighting", "Current value"],
         [
-          ["Mode", state.armed ? "Live" : "Sandbox"],
+          ["Lighting", state.armed ? "Live" : "Sandbox"],
+          [
+            "OBS",
+            state.obs.timeline === null
+              ? "Off"
+              : state.obs.timeline + " · " + state.obs.status,
+          ],
           ["Output status", state.status],
           ["Web listener", state.webBind],
           ["Lighting interface", state.interface],
@@ -769,6 +786,20 @@ let selectedClip = null,
 const index = () => num("timeline"),
   current = () => state.show.timelines[index()];
 const editTime = (op, data = {}) => send({ op, index: index(), ...data });
+$("obsSync").onclick = async () => {
+  if (state.obs.timeline !== null) return send({ op: "obs", index: null });
+  const rev = state.rev,
+    i = index();
+  if (
+    current() &&
+    (await ask(
+      "Sync OBS to " +
+        current().name +
+        "? This immediately controls visible Media and VLC sources in the program scene, even with lighting disarmed. Stop before unlinking to reset playback.",
+    ))
+  )
+    await send({ op: "obs", index: i, rev });
+};
 $("addTime").onclick = async () => {
   const name = await ask("Timeline name", "");
   if (name && (await editTime("timeline", { name }))) {
@@ -956,6 +987,12 @@ function renderTimeline(changed) {
   }
   const t = current(),
     p = t?.position || 0;
+  const obs = state.obs,
+    linked = obs.timeline !== null;
+  $("obsSync").disabled = state.user !== "operator" || (!linked && !t);
+  $("obsSync").textContent = linked ? "Unlink OBS" : "Sync OBS";
+  $("obsSync").setAttribute("aria-pressed", String(linked));
+  $("obsStatus").textContent = linked ? obs.timeline + " → " + obs.status : "";
   $("clock").textContent =
     String(Math.floor(p / 60)).padStart(2, "0") +
     ":" +
@@ -976,7 +1013,11 @@ function renderTimeline(changed) {
     $("track").value = Math.min(old, t.tracks.length - 1);
     box.style.setProperty("--unit", z + "px");
     box.style.setProperty("--labels", l + "px");
-    let duration = Math.max(60, p + 10);
+    let duration = Math.max(
+      60,
+      p + 10,
+      obs.timeline === t.name ? obs.duration + 1 : 0,
+    );
     for (const tr of t.tracks)
       for (const c of tr.clips)
         duration = Math.max(duration, c.start + c.length + 10);
@@ -1153,6 +1194,74 @@ $("generate").onclick = () =>
   pasteKeys(
     oscillator(val("effect"), num("hz"), num("toKey") - num("fromKey")),
   );
+// Keep the final pointer position while a previous seek is in flight.
+let scrub = null,
+  pendingSeek = null,
+  seeking = false;
+async function scrubTo(e) {
+  const { left, zoom, i, name } = scrub;
+  const position = Math.max(
+    0,
+    Math.round(((e.clientX - left + $("roll").scrollLeft) * 1000) / zoom) /
+      1000,
+  );
+  pendingSeek = { position, i, name };
+  if (seeking) return;
+  seeking = true;
+  try {
+    while (pendingSeek) {
+      const next = pendingSeek,
+        selected = selectedClip,
+        rev = state.rev;
+      pendingSeek = null;
+      if (
+        index() !== next.i ||
+        current()?.name !== next.name ||
+        !(await editTime("transport", {
+          mode: "seek",
+          position: next.position,
+        })) ||
+        state.rev !== rev + 1
+      ) {
+        pendingSeek = null;
+        break;
+      }
+      if (selected?.rev === rev) selected.rev = state.rev;
+    }
+  } finally {
+    seeking = false;
+  }
+}
+$("roll").onpointerdown = (e) => {
+  const lane = e.target.closest(".ruler");
+  if (!lane || e.button !== 0 || scrub || busy || state.user !== "operator")
+    return;
+  e.preventDefault();
+  $("roll").setPointerCapture(e.pointerId);
+  scrub = {
+    id: e.pointerId,
+    left:
+      lane.getBoundingClientRect().left + num("labels") + $("roll").scrollLeft,
+    zoom: num("zoom"),
+    i: index(),
+    name: current().name,
+    x: e.clientX,
+  };
+  scrubTo(e);
+};
+$("roll").onpointermove = (e) => {
+  if (scrub?.id === e.pointerId && e.clientX !== scrub.x) {
+    scrub.x = e.clientX;
+    scrubTo(e);
+  }
+};
+$("roll").onpointerup = (e) => {
+  if (scrub?.id === e.pointerId && e.clientX !== scrub.x) scrubTo(e);
+  scrub = null;
+};
+$("roll").onlostpointercapture = () => {
+  scrub = null;
+};
 $("roll").onclick = (e) => {
   const lane = e.target.closest(".lane");
   if (!lane) return;
@@ -1166,16 +1275,7 @@ $("roll").onclick = (e) => {
         10,
     ) / 10,
   );
-  if (lane.classList.contains("ruler")) {
-    const selected = selectedClip,
-      rev = state.rev;
-    return editTime("transport", { mode: "seek", position: time }).then(
-      (ok) => {
-        if (ok && selected?.rev === rev && state.rev === rev + 1)
-          selected.rev = state.rev;
-      },
-    );
-  }
+  if (lane.classList.contains("ruler")) return;
   if (e.target.tagName === "B") {
     if (!expanded.delete(i)) expanded.add(i);
   } else if (clip) {

@@ -399,7 +399,18 @@ dialog::backdrop {
   outline: 2px solid white;
   outline-offset: -2px;
 }
+#obsSync[aria-pressed="true"] {
+  color: var(--amber);
+  border-color: currentColor;
+}
+#obsStatus {
+  overflow-wrap: anywhere;
+  max-width: 32em;
+}
 .lane.ruler {
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
   position: sticky;
   top: 0;
   background: #161618;

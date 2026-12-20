@@ -22,7 +22,7 @@ def run(protocol, port, multicast=False):
         udp.settimeout(.15)
         exe = Path("target/debug/pilotav-show" + (".exe" if os.name == "nt" else ""))
         env = {k: v for k, v in os.environ.items() if not k.startswith("PILOTAV_")}
-        env.update(PILOTAV_DATA=folder, PILOTAV_BIND="127.0.0.1:0",
+        env.update(PILOTAV_OBS_ADDR="127.0.0.1:0", PILOTAV_DATA=folder, PILOTAV_BIND="127.0.0.1:0",
                    PILOTAV_OPERATOR="operator-test", PILOTAV_VIEWER="viewer-test-123",
                    PILOTAV_DEST="127.0.0.1", PILOTAV_PROTOCOL=protocol)
         if multicast:
@@ -54,6 +54,7 @@ def run(protocol, port, multicast=False):
             key = request("login", dict(user="viewer", password="viewer-test-123"))["token"]
             request("files", status=403)
             edit("arm", status=403, enable=True)
+            edit("obs", status=403, index=0)
             key = request("login", dict(user="operator", password="operator-test"))["token"]
             edit("patch", first=21, count=8, fixture=dict(label="Front", profile="RGB", universe=1, address=1))
             request("action", dict(rev=1, action=dict(op="arm", enable=True)), 409)
@@ -74,6 +75,16 @@ def run(protocol, port, multicast=False):
             edit("editPatch", selection=[41, 21], edit=dict(mode="remove"), status=400)
             edit("editPatch", selection=[40, 41], edit=dict(mode="remove"))
             edit("timeline", name="Act")
+            assert request("state")["obs"]["timeline"] is None
+            edit("obs", index=0)
+            edit("transport", index=0, mode="play")
+            time.sleep(.12)
+            synced = request("state")
+            assert synced["obs"]["timeline"] == "Act" and not synced["armed"]
+            assert synced["positions"][0] > 0
+            edit("transport", index=0, mode="stop")
+            edit("arm", enable=False)
+            assert request("state")["obs"]["timeline"] is None
             edit("track", index=0, target="Group 1")
             edit("clip", index=0, track=0, clip=dict(start=0, length=10, offset=0, keys={
                 "intensity": [dict(time=0, value=20, curve="Linear"), dict(time=10, value=100, curve="Hold")]}))

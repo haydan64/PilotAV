@@ -1,4 +1,5 @@
 mod network;
+mod obs;
 mod storage;
 use axum::{
     Json, Router,
@@ -68,7 +69,13 @@ impl Desk {
             self.timing.late += 1;
         }
         if self.show.advancing() {
-            self.show.tick(dt.as_secs_f64());
+            self.show.tick_with_media(
+                dt.as_secs_f64(),
+                self.obs
+                    .timeline
+                    .as_deref()
+                    .map(|name| (name, self.obs.duration)),
+            );
             self.cache = None;
         }
     }
@@ -81,6 +88,7 @@ struct Desk {
     name: String,
     rev: u64,
     armed: bool,
+    obs: obs::SyncState,
     status: String,
     frames: u64,
     last: String,
@@ -181,7 +189,7 @@ async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
         .map(|&u| (u, a.network.dest.address(u)))
         .collect();
     let mut data = json!({
-        "user":user, "name":d.name, "rev":d.rev, "armed":d.armed, "status":d.status,
+        "obs":d.obs,"user":user, "name":d.name, "rev":d.rev, "armed":d.armed, "status":d.status,
         "frames":d.frames, "last":d.last, "generation":d.generation, "timing":d.timing,
         "playing":playing, "positions":positions, "calls":calls,
         "destination":a.network.dest.label(), "interface":a.network.interface,
@@ -263,6 +271,9 @@ enum Action {
     Markers {
         index: usize,
         markers: Vec<Marker>,
+    },
+    Obs {
+        index: Option<usize>,
     },
     Transport {
         index: usize,
@@ -425,6 +436,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     let _files = (!matches!(r.action, Arm { enable: false })).then(|| a.files.lock().unwrap());
     let mut d = a.desk.lock().unwrap();
     if matches!(r.action, Arm { enable: false }) {
+        d.obs.select(None);
         d.armed = false
     } else if r.rev != d.rev {
         return Err((
@@ -435,6 +447,18 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     let mut selection = r.selection.clone();
     let mut remember = false;
     match &r.action {
+        Obs { index } => {
+            let name = index
+                .map(|i| {
+                    d.show
+                        .timelines
+                        .get(i)
+                        .map(|t| t.name.clone())
+                        .ok_or_else(|| bad("Timeline missing".into()))
+                })
+                .transpose()?;
+            d.obs.select(name);
+        }
         Arm { enable } => {
             if *enable
                 && (a.network.dest == Destination::Disabled
@@ -489,6 +513,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 _ => Show::default(),
             };
             d = a.desk.lock().unwrap();
+            d.obs.select(None);
             d.armed = false;
             d.status = "Sandbox".into();
             d.name = name.clone();
@@ -558,6 +583,18 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 d.redo.clear();
             }
             d.show = next;
+        }
+    }
+    if let Some(name) = &d.obs.timeline {
+        match d.show.timelines.iter().position(|t| &t.name == name) {
+            None => d.obs.select(None),
+            Some(i)
+                if matches!(r.action, Undo | Redo)
+                    || matches!(r.action,Transport{index,..} if index==i) =>
+            {
+                d.obs.sequence += 1
+            }
+            _ => {}
         }
     }
     d.cache = None;
@@ -701,6 +738,7 @@ async fn main() {
             cache: None,
             timing: Timing::default(),
             armed: false,
+            obs: obs::SyncState::default(),
             status: "Sandbox".into(),
             frames: 0,
             last: String::new(),
@@ -719,6 +757,7 @@ async fn main() {
     );
     let run = a.clone();
     thread::spawn(move || engine(run, socket));
+    obs::start(a.clone());
     let auto = a.clone();
     thread::spawn(move || {
         loop {
