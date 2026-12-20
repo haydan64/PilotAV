@@ -564,7 +564,29 @@ dialog::backdrop {
   position: relative;
   overscroll-behavior: contain;
 }
+#msMarquee {
+  position: absolute;
+  pointer-events: none;
+  z-index: 5;
+  border: 1px solid #66edff;
+  background: #66edff20;
+}
+#msBoard .msItem.candidate {
+  outline: 3px solid var(--amber);
+  outline-offset: 1px;
+}
+#msPan[aria-pressed="true"] {
+  background: var(--accent);
+  color: #10191e;
+}
+#msViewport.canvas:not(.grid):not(.hand):not(.panning) {
+  cursor: crosshair;
+}
+#msViewport.canvas.hand .msItem {
+  pointer-events: none;
+}
 #msViewport.canvas {
+  user-select: none;
   overflow: clip;
   cursor: grab;
   touch-action: none;

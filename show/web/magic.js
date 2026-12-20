@@ -40,7 +40,24 @@ function sheetView(items, width, height, zoom) {
         : (height - (top + bottom) * scale) / 2,
   };
 }
-if (typeof module !== "undefined") module.exports = { sheetView };
+function magicSelection(current, ids, extend, toggle) {
+  if (!extend) return [...new Set(ids)];
+  const selected = new Set(current);
+  if (toggle && ids.every((id) => selected.has(id)))
+    return current.filter((id) => !ids.includes(id));
+  return [...new Set([...current, ...ids])];
+}
+function inBox(box, fixtures) {
+  return fixtures.filter(
+    (f) =>
+      f.left <= box.right &&
+      f.right >= box.left &&
+      f.top <= box.bottom &&
+      f.bottom >= box.top,
+  );
+}
+if (typeof module !== "undefined")
+  module.exports = { sheetView, magicSelection, inBox };
 function createMagicSheets() {
   const el = (id) => $("ms" + id),
     board = el("Board"),
@@ -526,33 +543,109 @@ function createMagicSheets() {
     }
     transformView();
   }
+  let continuing = false,
+    hand = false;
+  const extend = (e) => continuing || e.ctrlKey || e.metaKey || e.shiftKey;
+  function select(ids, add, toggle = true) {
+    selection = magicSelection(selection, ids, add, toggle);
+    continuing = !!selection.length;
+    windowDraw();
+  }
+  el("Pan").onclick = () => {
+    hand = !hand;
+    el("Pan").setAttribute("aria-pressed", String(hand));
+    viewport.classList.toggle("hand", hand);
+  };
+  function cancelGesture() {
+    pan = null;
+    el("Marquee").hidden = true;
+    viewport.classList.remove("panning");
+    for (const b of board.querySelectorAll(".candidate"))
+      b.classList.remove("candidate");
+  }
   viewport.onpointerdown = (e) => {
     if (
       !viewport.classList.contains("canvas") ||
       pan ||
       dragging ||
-      e.button !== 0 ||
-      e.target.closest(".msItem")
+      ![0, 1].includes(e.button)
     )
       return;
+    const b = e.target.closest(".msItem"),
+      o = b && sheet().items[+b.dataset.i];
+    const move = e.button === 1 || edit || hand;
+    if (e.button === 0 && b && (edit || o.kind !== "fixture")) return;
     if (edit) {
       picked = -1;
       inspect();
     }
+    e.preventDefault();
     viewport.setPointerCapture(e.pointerId);
-    pan = { id: e.pointerId, x: e.clientX, y: e.clientY, tx, ty };
-    viewport.classList.add("panning");
+    pan = {
+      id: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      tx,
+      ty,
+      move,
+      first: o?.id,
+      add: extend(e),
+    };
+    if (move) viewport.classList.add("panning");
   };
   viewport.onpointermove = (e) => {
-    if (pan?.id !== e.pointerId) return;
-    tx = pan.tx + e.clientX - pan.x;
-    ty = pan.ty + e.clientY - pan.y;
-    transformView(true);
+    const p = pan;
+    if (p?.id !== e.pointerId) return;
+    if (p.move) {
+      tx = p.tx + e.clientX - p.x;
+      ty = p.ty + e.clientY - p.y;
+      transformView(true);
+      return;
+    }
+    if (!p.fixtures && Math.hypot(e.clientX - p.x, e.clientY - p.y) < 4) return;
+    p.fixtures ??= Array.from(board.querySelectorAll(".fixture"), (node) => {
+      const { left, right, top, bottom } = node.getBoundingClientRect();
+      return {
+        node,
+        id: sheet().items[+node.dataset.i].id,
+        left,
+        right,
+        top,
+        bottom,
+      };
+    });
+    const box = {
+      left: Math.min(p.x, e.clientX),
+      right: Math.max(p.x, e.clientX),
+      top: Math.min(p.y, e.clientY),
+      bottom: Math.max(p.y, e.clientY),
+    };
+    const rect = viewport.getBoundingClientRect(),
+      marquee = el("Marquee");
+    marquee.hidden = false;
+    Object.assign(marquee.style, {
+      left: box.left - rect.left + "px",
+      top: box.top - rect.top + "px",
+      width: box.right - box.left + "px",
+      height: box.bottom - box.top + "px",
+    });
+    const hit = new Set(inBox(box, p.fixtures));
+    for (const f of p.fixtures)
+      f.node.classList.toggle("candidate", hit.has(f));
+    p.ids = Array.from(hit, (f) => f.id);
+  };
+  viewport.onpointerup = (e) => {
+    const p = pan;
+    if (p?.id !== e.pointerId) return;
+    if (!p.move) viewport.onpointermove(e);
+    cancelGesture();
+    if (p.move) return;
+    if (p.ids) select(p.ids, p.add, false);
+    else if (p.first != null) select([p.first], p.add);
+    else if (!e.shiftKey && !e.ctrlKey && !e.metaKey) select([], false);
   };
   viewport.onlostpointercapture = (e) => {
-    if (pan?.id !== e.pointerId) return;
-    pan = null;
-    viewport.classList.remove("panning");
+    if (pan?.id === e.pointerId) cancelGesture();
   };
   viewport.addEventListener(
     "wheel",
@@ -608,6 +701,10 @@ function createMagicSheets() {
     el("Edit").textContent = edit ? "Done editing" : "Edit layout";
     el("Edit").classList.toggle("primary", edit);
     if (last?.show !== state.show || last?.idx !== idx || last?.edit !== edit) {
+      cancelGesture();
+      if (hand && (edit || s?.responsive || last?.idx !== idx))
+        el("Pan").click();
+      el("Pan").hidden = !!s?.responsive;
       options(
         "List",
         s ? sheets().map((v, i) => [i, v.name]) : [["", "No sheets"]],
@@ -633,15 +730,14 @@ function createMagicSheets() {
     el("Batch").disabled = !selection.length;
     el("Hint").textContent = selection.length
       ? "Ch " + selection.join(", ")
-      : "Select fixtures or groups";
+      : "Click to add · Drag to select · Scroll to zoom";
     for (const b of el("Run").querySelectorAll("[data-cmd]"))
       b.disabled = !operator() || !selection.length;
     s.items.forEach(paint);
     if (edit && !dragging) inspect();
   }
   el("Clear").onclick = () => {
-    selection = [];
-    windowDraw();
+    select([], false);
   };
   function windowDraw() {
     $("selected").textContent = selection.length + " selected";
@@ -654,14 +750,7 @@ function createMagicSheets() {
       o = sheet().items[i],
       k = o.kind;
     if (["fixture", "group"].includes(k)) {
-      const ids = members(o);
-      selection =
-        e.ctrlKey || e.shiftKey || e.metaKey || el("Multi").checked
-          ? ids.every((id) => selection.includes(id))
-            ? selection.filter((n) => !ids.includes(n))
-            : [...new Set([...selection, ...ids])]
-          : ids.slice();
-      windowDraw();
+      select(members(o), extend(e));
       return;
     }
     if (!operator()) return;
@@ -736,5 +825,10 @@ function createMagicSheets() {
       draw();
     }
   };
-  return { draw };
+  return {
+    draw,
+    endSelection() {
+      continuing = false;
+    },
+  };
 }

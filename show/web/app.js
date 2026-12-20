@@ -132,6 +132,18 @@ async function send(action, sheet = val("sheet") || "Main") {
       action,
     });
     selection = r.selection || [];
+    if (
+      [
+        "command",
+        "magicColor",
+        "transport",
+        "arm",
+        "record",
+        "open",
+        "new",
+      ].includes(action.op)
+    )
+      magic.endSelection();
     tell(action.line || action.op + " · OK");
     return true;
   } catch (e) {

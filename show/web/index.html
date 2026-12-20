@@ -202,6 +202,7 @@
                 <button id="msStart" class="primary">Create a sheet</button>
               </div>
               <div id="msBounds"><div id="msBoard"></div></div>
+              <div id="msMarquee" hidden></div>
             </div>
             <aside id="msTools" hidden>
               <h2>Layout</h2>
@@ -305,7 +306,13 @@
             </aside>
           </div>
           <div class="bar" id="msRun">
-            <label><input id="msMulti" type="checkbox" /> Multi-select</label>
+            <button
+              id="msPan"
+              aria-pressed="false"
+              title="Pan instead of selecting. Middle-drag also pans."
+            >
+              Pan
+            </button>
             <button id="msClear">Clear selection</button>
             <button data-cmd="Full">Full</button
             ><button data-cmd="Out">Out</button
