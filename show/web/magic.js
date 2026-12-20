@@ -286,12 +286,15 @@ function createMagicSheets() {
           ? el(k).value
           : +el(k).value,
       });
+  el("Shape").onchange = () => change({ shape: el("Shape").value });
   function inspect() {
     const o = sheet()?.items[picked];
     el("Inspector").hidden = !o;
     for (const b of board.children)
       b.classList.toggle("picked", edit && +b.dataset.i === picked);
     if (!o) return;
+    el("ShapeRow").hidden = o.kind !== "fixture";
+    if (document.activeElement !== el("Shape")) el("Shape").value = o.shape;
     el("Heading").textContent = o.kind + " " + (o.id ?? "");
     for (const k of ["Label", "Color", "X", "Y", "W", "H", "Angle"])
       if (document.activeElement !== el(k)) el(k).value = o[k.toLowerCase()];

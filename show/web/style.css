@@ -657,12 +657,6 @@ dialog::backdrop {
   border-radius: 14%;
   scale: 0.9;
 }
-.msItem:is(.spot, .wash, .mover, .cyc)::before {
-  content: "";
-  position: absolute;
-  inset: 13% 10%;
-  border-block: 4px solid #74ddd6;
-}
 .msItem.wash {
   border-radius: 42%;
 }
