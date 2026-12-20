@@ -24,6 +24,10 @@ Open [the console](http://127.0.0.1:8731). Choose operator and enter the random 
 
 The arrow in the header opens the current workspace in another tab. The operator and optional viewer share authoritative state. Editing requires an active connection and matching show revision. Avoid editing the same object in multiple tabs.
 
+## Inspecting playback
+
+Open Status in a second tab. Show Engine reports actual cycle intervals, including the longest interval since startup and a count of gaps of at least 50 ms. Automation priority lists timelines in track evaluation priority order, manual control and active cue sheets (newest first). Enter a channel to see which source controls each parameter. Lighting outputs lists logical and mapped universes with fixture counts and nonzero slots. Packet counts describe local sends only.
+
 ## Changing the patch
 
 In Fixtures, select a row, Shift-click a range or Ctrl-click channels in the desired order. Choose Edit selection while disarmed. Repatch packs the selected fixtures consecutively from the new address, preserving their channel numbers, programming and group references. Enable Continue in next universe to skip to address 1 when the next fixture would cross slot 512. An address collision rejects the entire operation.

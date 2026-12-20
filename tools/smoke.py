@@ -25,9 +25,9 @@ def run(protocol, port):
             url = proc.stdout.readline().split()[1]
             key = ""
 
-            def request(path, data=None, status=200):
+            def request(path, data=None, status=200, headers=None):
                 req = Request(url + "/" + path, None if data is None else json.dumps(data).encode(),
-                              {"Content-Type": "application/json", "Authorization": key})
+                              {"Content-Type": "application/json", "Authorization": key, **(headers or {})})
                 try:
                     with urlopen(req, timeout=3) as response:
                         assert status == response.status
@@ -72,7 +72,12 @@ def run(protocol, port):
                 raise AssertionError("sandbox transmitted")
             except TimeoutError:
                 pass
+            static = request("state")
+            headers = {"X-Show-Revision": str(static["rev"]), "X-Frame-Generation": str(static["generation"])}
+            delta = request("state", headers=headers)
+            assert "show" not in delta and "values" not in delta and "dmx" not in delta
             edit("arm", enable=True)
+            assert "show" in request("state", headers=headers)
             udp.settimeout(2)
             packet = udp.recv(1024)
             assert len(packet) == (638 if protocol == "sacn" else 530)
@@ -80,7 +85,13 @@ def run(protocol, port):
             edit("editPatch", selection=[21], edit=dict(mode="label", label="Live"), status=400)
             edit("arm", enable=False)
             edit("transport", index=0, mode="play")
+            running = request("state")
             time.sleep(.15)
+            delta = request("state", headers={"X-Show-Revision": str(running["rev"]),
+                                              "X-Frame-Generation": str(running["generation"])})
+            assert "show" not in delta and "values" in delta
+            assert delta["positions"][0] > running["positions"][0]
+            assert delta["timing"]["ticks"] > running["timing"]["ticks"]
             edit("save", name="First")
             with zipfile.ZipFile(Path(folder, "First.pilotav")) as z:
                 assert z.namelist() == ["show.json"] and z.testzip() is None

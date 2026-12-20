@@ -208,3 +208,28 @@ fn reject_chained_fine_attributes() {
     s.patch.fixtures.get_mut(&21).unwrap().profile = "pan,pan.fine,pan.fine.fine".into();
     assert!(s.patch.validate().is_err());
 }
+
+#[test]
+fn late_tick_respects_every_boundary() {
+    let mut t = Timeline {
+        playing: true,
+        markers: (1..=4)
+            .map(|n| Marker {
+                time: n as f64,
+                number: n as f64,
+                pause: n == 3,
+                repeat: false,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    t.advance(5., false);
+    assert_eq!(t.position, 3.);
+    assert!(!t.playing);
+    t.position = 0.;
+    t.playing = true;
+    t.markers[1].repeat = true;
+    t.advance(6.25, false);
+    assert_eq!(t.position, 2.25);
+    assert!(t.playing);
+}

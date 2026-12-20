@@ -331,6 +331,32 @@
             </aside>
           </div>
         </section>
+        <section id="Status" hidden>
+          <div class="bar" id="statusTabs">
+            <button data-panel="engineStats" aria-pressed="true">
+              Show Engine
+            </button>
+            <button data-panel="priorityStats" aria-pressed="false">
+              Automation priority
+            </button>
+            <button data-panel="lightingStats" aria-pressed="false">
+              Lighting outputs
+            </button>
+          </div>
+          <div class="scroll" id="engineStats"></div>
+          <div class="scroll" id="priorityStats" hidden>
+            <div id="stack"></div>
+            <div class="bar">
+              <label
+                >Channel <input type="number" id="inspectChannel" min="1"
+              /></label>
+              <button id="follow">Use selection</button>
+              <b id="inspected"></b>
+            </div>
+            <div id="ownership"></div>
+          </div>
+          <div class="scroll" id="lightingStats" hidden></div>
+        </section>
         <section id="Output" hidden>
           <div class="bar">
             <b id="net"></b><span id="packets"></span><span class="space"></span

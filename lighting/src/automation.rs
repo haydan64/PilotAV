@@ -107,19 +107,26 @@ impl Timeline {
         let end = self
             .tracks
             .iter()
-            .flat_map(|t| &t.clips)
+            .filter_map(|t| t.clips.last())
             .map(Clip::end)
             .fold(0., f64::max)
             .max(self.markers.last().map_or(0., |m| m.time));
-        let boundary = self.markers.get(i).map_or(end, |m| m.time);
-        self.position += dt;
-        if self.position >= boundary {
+        // A delayed tick can cross several non-stopping markers.
+        let target = self.position + dt;
+        for i in i..=self.markers.len() {
+            let boundary = self.markers.get(i).map_or(end, |m| m.time);
+            if target < boundary {
+                self.position = target;
+                break;
+            }
             if i > 0 && self.markers[i - 1].repeat && boundary > self.markers[i - 1].time {
                 let start = self.markers[i - 1].time;
-                self.position = start + (self.position - boundary) % (boundary - start)
+                self.position = start + (target - boundary) % (boundary - start);
+                break;
             } else if i == self.markers.len() || self.markers[i].pause {
                 self.position = boundary;
-                self.playing = false
+                self.playing = false;
+                break;
             }
         }
     }
@@ -335,6 +342,13 @@ impl Show {
             });
         }
         (v, owners)
+    }
+    pub fn advancing(&self) -> bool {
+        self.timelines.iter().any(|t| t.playing)
+            || self
+                .calls
+                .iter()
+                .any(|c| c.elapsed < c.cue.delay + c.cue.fade)
     }
     pub fn tick(&mut self, dt: f64) {
         for call in &mut self.calls {

@@ -57,7 +57,16 @@ $("window").onclick = () => window.open(location.href, "_blank");
 async function api(path, body) {
   const r = await fetch("/" + path, {
     method: body ? "POST" : "GET",
-    headers: { Authorization: token || "", "Content-Type": "application/json" },
+    headers: {
+      Authorization: token || "",
+      "Content-Type": "application/json",
+      ...(path === "state" && online && state
+        ? {
+            "X-Show-Revision": state.rev,
+            "X-Frame-Generation": state.generation,
+          }
+        : {}),
+    },
     body: JSON.stringify(body),
     cache: "no-store",
     signal: AbortSignal.timeout(5000),
@@ -93,12 +102,13 @@ async function sync(force = false) {
       selection = [];
       resetClip();
     }
-    state = data;
+    state = { ...state, ...data };
+    state.show.timelines.forEach((t, i) => (t.position = data.positions[i]));
     selection = selection.filter((n) => state.values[n]);
     connection(true);
     $("login").hidden = true;
     document.querySelector("main").hidden = false;
-    draw(changed);
+    draw(changed, changed || !!data.values);
   } catch (e) {
     connection(false);
     tell(e.message, true);
@@ -314,7 +324,7 @@ $("fixtures").onclick = (e) => {
   draw(true);
 };
 $("sheet").oninput = () => draw(true);
-function draw(changed) {
+function draw(changed, frameChanged = true) {
   const { show, values, owners, armed, user } = state;
   $("file").textContent = state.name + " ▾";
   $("mode").textContent = armed ? "● LIVE" : "◆ SANDBOX";
@@ -347,6 +357,7 @@ function draw(changed) {
     );
   }
   if (view === "Fixtures") {
+    if (!frameChanged) return;
     const ids = visible();
     $("total").textContent = ids.length + " fixtures";
     $("empty").hidden = !!ids.length;
@@ -499,6 +510,7 @@ function draw(changed) {
       state.status;
     $("packets").textContent = state.frames + " packets sent";
     $("arm").disabled = armed || !state.destination || user !== "operator";
+    if (!frameChanged) return;
     const html = Object.entries(state.dmx)
       .map(
         ([u, slots]) =>
@@ -525,7 +537,121 @@ function draw(changed) {
       draw.dmx = html;
     }
   } else if (view === "Timeline") renderTimeline(changed);
+  else if (view === "Status") renderStatus();
 }
+function statusTable(headers, rows) {
+  const heading = headers.map((h) => "<th>" + esc(h) + "</th>").join("");
+  const body = rows
+    .map(
+      (row) =>
+        "<tr>" + row.map((v) => "<td>" + esc(v) + "</td>").join("") + "</tr>",
+    )
+    .join("");
+  return (
+    "<table><thead><tr>" +
+    heading +
+    "</tr></thead><tbody>" +
+    body +
+    "</tbody></table>"
+  );
+}
+function renderStatus() {
+  const { timing, show, values, owners, playing, calls } = state;
+  if (!$("engineStats").hidden) {
+    $("engineStats").innerHTML = statusTable(
+      ["Show Engine", "Current value"],
+      [
+        ["Show", state.name],
+        ["Revision", state.rev],
+        ["Fixtures", Object.keys(values).length],
+        ["Active timelines", playing.filter(Boolean).length],
+        ["Called sheets", calls.length],
+        ["Clock", "Internal · 25 ms target"],
+        ["Engine cycles", timing.ticks],
+        ["Last interval", timing.interval_ms.toFixed(2) + " ms"],
+        ["Longest interval", timing.longest_ms.toFixed(2) + " ms"],
+        ["Intervals ≥ 50 ms", timing.late],
+        ["Last edit", state.last || "—"],
+      ],
+    );
+  } else if (!$("lightingStats").hidden) {
+    const counts = new Map();
+    for (const f of Object.values(show.patch.fixtures))
+      counts.set(f.universe, (counts.get(f.universe) || 0) + 1);
+    $("lightingStats").innerHTML =
+      statusTable(
+        ["Lighting", "Current value"],
+        [
+          ["Mode", state.armed ? "Live" : "Sandbox"],
+          ["Output status", state.status],
+          ["Protocol", state.protocol],
+          ["Destination", state.destination || "None"],
+          ["sACN priority", state.protocol === "sACN" ? state.priority : "—"],
+          ["UDP packets sent since startup", state.frames],
+        ],
+      ) +
+      statusTable(
+        ["Logical universe", "Mapped output", "Fixtures", "Nonzero slots"],
+        [...counts]
+          .sort(([a], [b]) => a - b)
+          .map(([u, count]) => {
+            const dest = show.patch.routes[u] ?? u;
+            return [
+              u,
+              dest,
+              count,
+              state.dmx[dest].filter((v) => v > 0).length,
+            ];
+          }),
+      );
+  } else {
+    const order = show.timelines.map((t, i) => [
+      "Timeline " + (i + 1),
+      t.name,
+      playing[i] ? "Playing" : "Paused",
+      t.position.toFixed(3) + " s",
+    ]);
+    order.push([
+      "Manual",
+      "Programmer",
+      Object.keys(show.manual).length + " channels",
+      "—",
+    ]);
+    for (const [sheet, number] of [...calls].reverse())
+      order.push(["Cue sheet", sheet, "Called", "Q" + number]);
+    $("stack").innerHTML = statusTable(
+      ["Highest first", "Source", "State", "Position"],
+      order,
+    );
+    const id = num("inspectChannel") || selection[0] || Object.keys(values)[0];
+    $("inspected").textContent = values[id]
+      ? "Ch " + id + " · " + show.patch.fixtures[id].label
+      : "No patched channel";
+    $("ownership").innerHTML = statusTable(
+      ["Parameter", "Value", "Owner"],
+      Object.entries(values[id] || {}).map(([p, v]) => [
+        p,
+        v.toFixed(2) + "%",
+        owners[id]?.[p] ?? "Base look",
+      ]),
+    );
+  }
+}
+all("[data-panel]").forEach(
+  (b) =>
+    (b.onclick = () => {
+      for (const tab of all("[data-panel]")) {
+        tab.setAttribute("aria-pressed", String(tab === b));
+        $(tab.dataset.panel).hidden = tab !== b;
+      }
+      renderStatus();
+    }),
+);
+$("inspectChannel").oninput = renderStatus;
+$("follow").onclick = () => {
+  $("inspectChannel").value = "";
+  renderStatus();
+};
 $("arm").onclick = async () => {
   const rev = state.rev;
   if (

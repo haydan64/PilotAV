@@ -479,3 +479,22 @@ dialog::backdrop {
 #removeWarning {
   color: var(--amber);
 }
+
+#statusTabs [aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: #273137;
+}
+#Status td {
+  font-variant-numeric: tabular-nums;
+}
+#Status td:first-child {
+  width: 30%;
+}
+#inspectChannel {
+  width: 96px;
+  display: inline-block;
+}
+#Status table + table {
+  margin-top: 20px;
+}

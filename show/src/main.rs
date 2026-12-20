@@ -30,7 +30,51 @@ fn random_bytes() -> [u8; 16] {
 fn token() -> String {
     format!("{:032x}", u128::from_be_bytes(random_bytes()))
 }
+const PERIOD: Duration = Duration::from_millis(25);
+struct Frame {
+    values: Look,
+    owners: Owners,
+    dmx: Frames,
+}
+#[derive(Default, serde::Serialize)]
+struct Timing {
+    ticks: u64,
+    late: u64,
+    longest_ms: f64,
+    interval_ms: f64,
+}
+impl Desk {
+    fn frame(&mut self) -> Arc<Frame> {
+        self.cache
+            .get_or_insert_with(|| {
+                self.generation += 1;
+                let (values, owners) = self.show.evaluate();
+                let dmx = self.show.patch.render(&values);
+                Arc::new(Frame {
+                    values,
+                    owners,
+                    dmx,
+                })
+            })
+            .clone()
+    }
+    fn tick(&mut self, dt: Duration) {
+        self.timing.ticks += 1;
+        self.timing.interval_ms = dt.as_secs_f64() * 1000.;
+        self.timing.longest_ms = self.timing.longest_ms.max(self.timing.interval_ms);
+        if dt >= PERIOD * 2 {
+            self.timing.late += 1;
+        }
+        if self.show.advancing() {
+            self.show.tick(dt.as_secs_f64());
+            self.cache = None;
+        }
+    }
+}
 struct Desk {
+    generation: u64,
+    cache: Option<Arc<Frame>>,
+    timing: Timing,
     show: Show,
     name: String,
     rev: u64,
@@ -90,15 +134,36 @@ async fn login(State(a): State<Shared>, Json(v): Json<Value>) -> Api {
 }
 async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
     let user = authorize(&a, &h)?;
-    let d = a.desk.lock().unwrap();
-    let (v, owners) = d.show.evaluate();
+    let known = |name: &str| {
+        h.get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+    };
+    let mut d = a.desk.lock().unwrap();
+    let frame = d.frame();
+    let full = known("x-show-revision") != Some(d.rev);
+    let include_frame = full || known("x-frame-generation") != Some(d.generation);
+    let show = full.then(|| d.show.clone());
     let playing: Vec<_> = d.show.timelines.iter().map(|t| t.playing).collect();
+    let positions: Vec<_> = d.show.timelines.iter().map(|t| t.position).collect();
     let calls: Vec<_> = d.show.calls.iter().map(|c| (&c.sheet, c.number)).collect();
-    Ok(Json(
-        json!({"user":user,"name":d.name,"rev":d.rev,"armed":d.armed,"status":d.status,"frames":d.frames,"last":d.last,
- "show":d.show,"values":v,"owners":owners,"dmx":d.show.patch.render(&v),"playing":playing,"calls":calls,
- "destination":a.dest,"protocol":if a.art{"Art-Net"}else{"sACN"},"priority":a.priority}),
-    ))
+    let mut data = json!({
+        "user":user,"name":d.name,"rev":d.rev,"armed":d.armed,"status":d.status,
+        "frames":d.frames,"last":d.last,"generation":d.generation,"timing":d.timing,
+        "playing":playing,"positions":positions,"calls":calls,"destination":a.dest,
+        "protocol":if a.art{"Art-Net"}else{"sACN"},"priority":a.priority
+    });
+    // Serialize the large payloads outside the playback lock.
+    drop(d);
+    if let Some(show) = show {
+        data["show"] = json!(show);
+    }
+    if include_frame {
+        data["values"] = json!(frame.values);
+        data["owners"] = json!(frame.owners);
+        data["dmx"] = json!(frame.dmx);
+    }
+    Ok(Json(data))
 }
 #[derive(Deserialize)]
 struct Request {
@@ -445,6 +510,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             d.show = next;
         }
     }
+    d.cache = None;
     d.rev += 1;
     d.last = format!("{user} · edit {}", d.rev);
     let name = d.name.clone();
@@ -475,22 +541,22 @@ fn engine(a: Shared, socket: UdpSocket) {
     let mut seq = 0u8;
     let mut last = Instant::now();
     loop {
-        let now = Instant::now();
         let mut d = a.desk.lock().unwrap();
-        d.show.tick(now.duration_since(last).as_secs_f64());
+        let now = Instant::now();
+        d.tick(now.duration_since(last));
         last = now;
         if d.armed {
-            let frames = d.show.patch.render(&d.show.evaluate().0);
+            let frame = d.frame();
             let addr = a.dest.unwrap();
             seq = seq.wrapping_add(1);
             if a.art && seq == 0 {
                 seq = 1
             }
-            for (u, slots) in frames {
+            for (&u, slots) in &frame.dmx {
                 let sent = if a.art {
-                    socket.send_to(&artnet(u, seq, &slots), (addr, 6454))
+                    socket.send_to(&artnet(u, seq, slots), (addr, 6454))
                 } else {
-                    socket.send_to(&sacn(cid, u, seq, a.priority, &slots), (addr, 5568))
+                    socket.send_to(&sacn(cid, u, seq, a.priority, slots), (addr, 5568))
                 };
                 if let Err(e) = sent {
                     d.status = e.to_string();
@@ -498,11 +564,13 @@ fn engine(a: Shared, socket: UdpSocket) {
                     break;
                 }
                 d.frames += 1;
-                d.status = "UDP sent".into();
+                if d.status != "UDP sent" {
+                    d.status = "UDP sent".into();
+                }
             }
         }
         drop(d);
-        thread::sleep(Duration::from_millis(25).saturating_sub(now.elapsed()));
+        thread::sleep(PERIOD.saturating_sub(now.elapsed()));
     }
 }
 #[tokio::main]
@@ -555,6 +623,9 @@ async fn main() {
             show,
             name,
             rev: 1,
+            generation: 0,
+            cache: None,
+            timing: Timing::default(),
             armed: false,
             status: "Sandbox".into(),
             frames: 0,
