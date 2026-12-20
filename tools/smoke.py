@@ -1,0 +1,88 @@
+"""Run built Show Engine processes against isolated storage and loopback UDP."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import tempfile
+import time
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+import zipfile
+
+
+def run(protocol, port):
+    with tempfile.TemporaryDirectory() as folder, socket.socket(type=socket.SOCK_DGRAM) as udp:
+        udp.bind(("127.0.0.1", port))
+        udp.settimeout(.15)
+        exe = Path("target/debug/pilotav-show" + (".exe" if os.name == "nt" else ""))
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PILOTAV_")}
+        env.update(PILOTAV_DATA=folder, PILOTAV_BIND="127.0.0.1:0",
+                   PILOTAV_OPERATOR="operator-test", PILOTAV_VIEWER="viewer-test-123",
+                   PILOTAV_DEST="127.0.0.1", PILOTAV_PROTOCOL=protocol)
+        proc = subprocess.Popen([exe], env=env, stdout=subprocess.PIPE, text=True)
+        try:
+            url = proc.stdout.readline().split()[1]
+            key = ""
+
+            def request(path, data=None, status=200):
+                req = Request(url + "/" + path, None if data is None else json.dumps(data).encode(),
+                              {"Content-Type": "application/json", "Authorization": key})
+                try:
+                    with urlopen(req, timeout=3) as response:
+                        assert status == response.status
+                        return json.load(response)
+                except HTTPError as e:
+                    assert e.code == status, (e.code, e.read())
+
+            def edit(op, status=200, **fields):
+                rev = request("state")["rev"]
+                return request("action", dict(rev=rev, sheet="Main", selection=[],
+                                              action=dict(op=op, **fields)), status)
+
+            request("state", status=401)
+            key = request("login", dict(user="viewer", password="viewer-test-123"))["token"]
+            edit("arm", status=403, enable=True)
+            key = request("login", dict(user="operator", password="operator-test"))["token"]
+            edit("patch", first=21, count=8, fixture=dict(label="Front", profile="RGB", universe=1, address=1))
+            request("action", dict(rev=1, action=dict(op="arm", enable=True)), 409)
+            edit("group", id=1, members="21 Thru 28")
+            edit("command", line="Group 1 At 75")
+            edit("timeline", name="Act")
+            edit("track", index=0, target="Group 1")
+            edit("clip", index=0, track=0, clip=dict(start=0, length=10, offset=0, keys={
+                "intensity": [dict(time=0, value=20, curve="Linear"), dict(time=10, value=100, curve="Hold")]}))
+            assert request("state")["dmx"]["1"][:24] == [191]*24
+            try:
+                udp.recv(1024)
+                raise AssertionError("sandbox transmitted")
+            except TimeoutError:
+                pass
+            edit("arm", enable=True)
+            udp.settimeout(2)
+            packet = udp.recv(1024)
+            assert len(packet) == (638 if protocol == "sacn" else 530)
+            assert packet[-512:-488] == bytes([191]*24)
+            edit("arm", enable=False)
+            edit("transport", index=0, mode="play")
+            time.sleep(.15)
+            edit("save", name="First")
+            with zipfile.ZipFile(Path(folder, "First.pilotav")) as z:
+                assert z.namelist() == ["show.json"] and z.testzip() is None
+            edit("new", name="Second")
+            edit("open", name="First", backup=False)
+            s = request("state")
+            assert s["playing"] == [False] and not s["armed"]
+            assert s["show"]["timelines"][0]["position"] > 0
+            assert 20 < s["values"]["21"]["intensity"] < 75
+            edit("logout")
+            request("state", status=401)
+            print(protocol, "passed")
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    run("sacn", 5568)
+    run("artnet", 6454)

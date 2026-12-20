@@ -1,12 +1,591 @@
-use pilotav_lighting::Patch;
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let file = std::env::args().nth(1).ok_or("Supply a patch JSON path")?;
-    let patch: Patch = serde_json::from_reader(std::fs::File::open(file)?)?;
-    patch.validate()?;
-    println!(
-        "Validated {} fixtures and {} groups",
-        patch.fixtures.len(),
-        patch.groups.len()
+mod storage;
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::Html,
+    routing::{get, post},
+};
+use pilotav_lighting::{automation::*, output::*, *};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    env, fs,
+    net::{Ipv4Addr, UdpSocket},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn setting(k: &str, d: &str) -> String {
+    env::var(format!("PILOTAV_{k}")).unwrap_or_else(|_| d.into())
+}
+fn random_bytes() -> [u8; 16] {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).expect("OS randomness");
+    bytes
+}
+fn token() -> String {
+    format!("{:032x}", u128::from_be_bytes(random_bytes()))
+}
+struct Desk {
+    show: Show,
+    name: String,
+    rev: u64,
+    armed: bool,
+    status: String,
+    frames: u64,
+    last: String,
+    undo: Vec<Vec<Timeline>>,
+    redo: Vec<Vec<Timeline>>,
+}
+struct App {
+    desk: Mutex<Desk>,
+    sessions: Mutex<HashMap<String, (String, Instant)>>,
+    users: HashMap<String, String>,
+    directory: PathBuf,
+    backup: PathBuf,
+    files: Mutex<()>,
+    dest: Option<Ipv4Addr>,
+    art: bool,
+    priority: u8,
+}
+type Shared = Arc<App>;
+type Api = std::result::Result<Json<Value>, (StatusCode, String)>;
+fn bad(e: String) -> (StatusCode, String) {
+    (StatusCode::BAD_REQUEST, e)
+}
+fn denied() -> (StatusCode, String) {
+    (StatusCode::UNAUTHORIZED, "Sign in required".into())
+}
+fn authorize(a: &App, h: &HeaderMap) -> std::result::Result<String, (StatusCode, String)> {
+    let key = h
+        .get("authorization")
+        .and_then(|x| x.to_str().ok())
+        .ok_or_else(denied)?;
+    let mut sessions = a.sessions.lock().unwrap();
+    let (user, at) = sessions.get_mut(key).ok_or_else(denied)?;
+    if at.elapsed() > Duration::from_secs(8 * 3600) {
+        return Err(denied());
+    }
+    *at = Instant::now();
+    Ok(user.clone())
+}
+async fn login(State(a): State<Shared>, Json(v): Json<Value>) -> Api {
+    let name = v["user"].as_str().unwrap_or("");
+    let Some(pass) = a.users.get(name) else {
+        return Err(denied());
+    };
+    if v["password"].as_str() != Some(pass) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        return Err(denied());
+    }
+    let k = token();
+    let mut sessions = a.sessions.lock().unwrap();
+    sessions.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(28800));
+    sessions.insert(k.clone(), (name.into(), Instant::now()));
+    Ok(Json(json!({"token":k})))
+}
+async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
+    let user = authorize(&a, &h)?;
+    let d = a.desk.lock().unwrap();
+    let (v, owners) = d.show.evaluate();
+    let playing: Vec<_> = d.show.timelines.iter().map(|t| t.playing).collect();
+    let calls: Vec<_> = d.show.calls.iter().map(|c| (&c.sheet, c.number)).collect();
+    Ok(Json(
+        json!({"user":user,"name":d.name,"rev":d.rev,"armed":d.armed,"status":d.status,"frames":d.frames,"last":d.last,
+ "show":d.show,"values":v,"owners":owners,"dmx":d.show.patch.render(&v),"playing":playing,"calls":calls,
+ "destination":a.dest,"protocol":if a.art{"Art-Net"}else{"sACN"},"priority":a.priority}),
+    ))
+}
+#[derive(Deserialize)]
+struct Request {
+    rev: u64,
+    #[serde(default)]
+    selection: Vec<u32>,
+    #[serde(default)]
+    sheet: String,
+    action: Action,
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+enum Action {
+    Patch {
+        first: u32,
+        count: u16,
+        fixture: Fixture,
+    },
+    Group {
+        id: u32,
+        members: String,
+    },
+    Map {
+        logical: u16,
+        output: u16,
+    },
+    Command {
+        line: String,
+    },
+    Record {
+        number: u32,
+        name: String,
+        delay: f64,
+        fade: f64,
+    },
+    Exclude {
+        number: u32,
+        id: u32,
+    },
+    Timeline {
+        name: String,
+    },
+    Track {
+        index: usize,
+        target: String,
+    },
+    Clip {
+        index: usize,
+        track: usize,
+        remove: Option<usize>,
+        clip: Option<Clip>,
+    },
+    Markers {
+        index: usize,
+        markers: Vec<Marker>,
+    },
+    Transport {
+        index: usize,
+        mode: String,
+        position: Option<f64>,
+    },
+    Raise {
+        index: usize,
+    },
+    Undo,
+    Redo,
+    Arm {
+        enable: bool,
+    },
+    Save {
+        name: String,
+    },
+    Open {
+        name: String,
+        backup: bool,
+    },
+    New {
+        name: String,
+    },
+    Logout,
+}
+fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
+    use Action::*;
+    let ids = &r.selection;
+    if ids.iter().any(|id| !s.patch.fixtures.contains_key(id)) {
+        return Err("Selection changed".into());
+    }
+    match &r.action {
+        Patch {
+            first,
+            count,
+            fixture,
+        } => {
+            s.patch.add(*first, *count, fixture.clone())?;
+            for i in 0..*count {
+                s.base.insert(first + u32::from(i), fixture.home()?);
+            }
+        }
+        Group { id, members } => {
+            s.patch.groups.insert(*id, s.patch.select(members, ids)?);
+        }
+        Map { logical, output } => {
+            if !(1..=63999).contains(logical) || !(1..=63999).contains(output) {
+                return Err("Invalid universe".into());
+            }
+            s.patch.routes.insert(*logical, *output);
+        }
+        Command { line } => return s.command(line, ids, &r.sheet),
+        Record {
+            number,
+            name,
+            delay,
+            fade,
+        } => s.record(&r.sheet, *number, ids, name.clone(), *delay, *fade)?,
+        Exclude { number, id } => {
+            s.sheets
+                .get_mut(&r.sheet)
+                .and_then(|v| v.get_mut(number))
+                .ok_or("Cue missing")?
+                .look
+                .remove(id);
+        }
+        Timeline { name } => s.timelines.push(automation::Timeline {
+            name: name.clone(),
+            ..Default::default()
+        }),
+        Raise { index } => {
+            if *index >= s.timelines.len() {
+                return Err("Unknown timeline".into());
+            }
+            let t = s.timelines.remove(*index);
+            s.timelines.insert(0, t);
+        }
+        Track { index, target } => s
+            .timelines
+            .get_mut(*index)
+            .ok_or("Timeline missing")?
+            .tracks
+            .push(automation::Track {
+                target: target.clone(),
+                clips: vec![],
+            }),
+        Clip {
+            index,
+            track,
+            remove,
+            clip,
+        } => {
+            let tr = s
+                .timelines
+                .get_mut(*index)
+                .and_then(|t| t.tracks.get_mut(*track))
+                .ok_or("Track missing")?;
+            if let Some(i) = remove {
+                if *i >= tr.clips.len() {
+                    return Err("Clip missing".into());
+                }
+                tr.clips.remove(*i);
+            }
+            if let Some(c) = clip {
+                tr.overwrite(c.clone())
+            }
+        }
+        Markers { index, markers } => {
+            s.timelines
+                .get_mut(*index)
+                .ok_or("Timeline missing")?
+                .markers = markers.clone()
+        }
+        Transport {
+            index,
+            mode,
+            position,
+        } => {
+            let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
+            match mode.as_str() {
+                "play" => t.playing = true,
+                "pause" => t.playing = false,
+                "stop" => {
+                    t.playing = false;
+                    t.position = 0.
+                }
+                "seek" => t.position = position.ok_or("Missing time")?,
+                "next" => t.advance(0., true),
+                _ => return Err("Unknown transport".into()),
+            }
+        }
+        _ => return Err("Unsupported edit".into()),
+    }
+    Ok(ids.clone())
+}
+fn apply(a: &App, r: Request, user: String) -> Api {
+    use Action::*;
+    let _files = a.files.lock().unwrap();
+    let mut d = a.desk.lock().unwrap();
+    if matches!(r.action, Arm { enable: false }) {
+        d.armed = false
+    } else if r.rev != d.rev {
+        return Err((
+            StatusCode::CONFLICT,
+            "Show changed. Review and retry".into(),
+        ));
+    }
+    let mut selection = r.selection.clone();
+    let mut remember = false;
+    match &r.action {
+        Arm { enable } => {
+            if *enable
+                && (a.dest.is_none()
+                    || d.show.patch.fixtures.is_empty()
+                    || (a.art
+                        && d.show
+                            .patch
+                            .fixtures
+                            .values()
+                            .any(|f| d.show.patch.output(f.universe) > 32767)))
+            {
+                return Err(bad("Check destination, patch and universe limits".into()));
+            }
+            d.armed = *enable;
+            d.status = if *enable { "Starting" } else { "Sandbox" }.into();
+        }
+        Save { name } => {
+            let p = storage::path(&a.directory, name).map_err(bad)?;
+            let show = d.show.clone();
+            drop(d);
+            storage::write(&p, &a.backup, &storage::snapshot(show)).map_err(bad)?;
+            d = a.desk.lock().unwrap();
+            d.name = name.clone();
+            remember = true;
+        }
+        Open { name, .. } | New { name } => {
+            storage::path(&a.directory, name).map_err(bad)?;
+            drop(d);
+            let s = match r.action {
+                Open { backup, .. } => storage::read(
+                    &storage::path(if backup { &a.backup } else { &a.directory }, name)
+                        .map_err(bad)?,
+                )
+                .map_err(bad)?,
+                _ => Show::default(),
+            };
+            d = a.desk.lock().unwrap();
+            d.armed = false;
+            d.status = "Sandbox".into();
+            d.name = name.clone();
+            d.show = s;
+            selection.clear();
+            d.undo.clear();
+            d.redo.clear();
+            remember = matches!(r.action, Open { backup: false, .. });
+        }
+        Undo | Redo => {
+            if d.show.timelines.iter().any(|t| t.playing) {
+                return Err(bad("Stop timelines before undo".into()));
+            }
+            let undo = matches!(r.action, Undo);
+            let mut tracks = if undo { d.undo.last() } else { d.redo.last() }
+                .ok_or_else(|| bad("No more edits".into()))?
+                .clone();
+            for t in &mut tracks {
+                t.playing = false
+            }
+            let mut candidate = d.show.clone();
+            candidate.timelines = tracks;
+            candidate.validate().map_err(bad)?;
+            let old = std::mem::replace(&mut d.show, candidate);
+            if undo {
+                d.undo.pop();
+                d.redo.push(old.timelines)
+            } else {
+                d.redo.pop();
+                d.undo.push(old.timelines)
+            }
+        }
+        _ => {
+            if d.armed && matches!(r.action, Map { .. } | Patch { .. }) {
+                return Err(bad("Disarm before changing patch".into()));
+            }
+            let mut next = d.show.clone();
+            selection = edit(&mut next, &r).map_err(bad)?;
+            next.validate().map_err(bad)?;
+            if matches!(
+                r.action,
+                Track { .. } | Clip { .. } | Timeline { .. } | Markers { .. } | Raise { .. }
+            ) {
+                let old = d.show.timelines.clone();
+                if d.undo.len() >= 40 {
+                    d.undo.remove(0);
+                }
+                d.undo.push(old);
+                d.redo.clear();
+            }
+            d.show = next;
+        }
+    }
+    d.rev += 1;
+    d.last = format!("{user} · edit {}", d.rev);
+    let name = d.name.clone();
+    drop(d);
+    if remember {
+        fs::write(a.directory.join("last"), name).map_err(|e| bad(e.to_string()))?
+    }
+    Ok(Json(json!({"selection":selection})))
+}
+async fn action(State(a): State<Shared>, h: HeaderMap, Json(r): Json<Request>) -> Api {
+    let user = authorize(&a, &h)?;
+    if matches!(r.action, Action::Logout) {
+        a.sessions
+            .lock()
+            .unwrap()
+            .remove(h["authorization"].to_str().unwrap());
+        return Ok(Json(json!({})));
+    }
+    if user != "operator" {
+        return Err((StatusCode::FORBIDDEN, "Viewer is read only".into()));
+    }
+    tokio::task::spawn_blocking(move || apply(&a, r, user))
+        .await
+        .unwrap()
+}
+fn engine(a: Shared, socket: UdpSocket) {
+    let cid = random_bytes();
+    let mut seq = 0u8;
+    let mut last = Instant::now();
+    loop {
+        let now = Instant::now();
+        let mut d = a.desk.lock().unwrap();
+        d.show.tick(now.duration_since(last).as_secs_f64());
+        last = now;
+        if d.armed {
+            let frames = d.show.patch.render(&d.show.evaluate().0);
+            let addr = a.dest.unwrap();
+            seq = seq.wrapping_add(1);
+            if a.art && seq == 0 {
+                seq = 1
+            }
+            for (u, slots) in frames {
+                let sent = if a.art {
+                    socket.send_to(&artnet(u, seq, &slots), (addr, 6454))
+                } else {
+                    socket.send_to(&sacn(cid, u, seq, a.priority, &slots), (addr, 5568))
+                };
+                if let Err(e) = sent {
+                    d.status = e.to_string();
+                    d.armed = false;
+                    break;
+                }
+                d.frames += 1;
+                d.status = "UDP sent".into();
+            }
+        }
+        drop(d);
+        thread::sleep(Duration::from_millis(25).saturating_sub(now.elapsed()));
+    }
+}
+#[tokio::main]
+async fn main() {
+    let directory = PathBuf::from(setting("DATA", "pilotav-data"));
+    fs::create_dir_all(&directory).unwrap();
+    let backup = env::var_os("PILOTAV_BACKUP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| directory.join("backup"));
+    let name = setting(
+        "START",
+        &fs::read_to_string(directory.join("last")).unwrap_or_else(|_| "Untitled".into()),
     );
-    Ok(())
+    let p = storage::path(&directory, &name).unwrap();
+    let show = if p.exists() {
+        storage::read(&p).unwrap_or_else(|e| {
+            eprintln!("Could not load {name}: {e}. Open backup manually.");
+            Show::default()
+        })
+    } else {
+        Show::default()
+    };
+    let mut users = HashMap::new();
+    for user in ["operator", "viewer"] {
+        let pass = setting(&user.to_uppercase(), "");
+        if pass.is_empty() && user == "viewer" {
+            continue;
+        }
+        let pass = if pass.is_empty() {
+            let k = token();
+            println!("One-run operator password: {k}");
+            k
+        } else {
+            pass
+        };
+        assert!(pass.len() >= 12, "Use at least 12 characters");
+        users.insert(user.into(), pass);
+    }
+    let socket = UdpSocket::bind((
+        setting("INTERFACE", "0.0.0.0").parse::<Ipv4Addr>().unwrap(),
+        0,
+    ))
+    .unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let priority = setting("PRIORITY", "100").parse().unwrap();
+    assert!(priority <= 200);
+    let a = Arc::new(App {
+        files: Mutex::new(()),
+        desk: Mutex::new(Desk {
+            show,
+            name,
+            rev: 1,
+            armed: false,
+            status: "Sandbox".into(),
+            frames: 0,
+            last: String::new(),
+            undo: vec![],
+            redo: vec![],
+        }),
+        sessions: Mutex::new(HashMap::new()),
+        users,
+        directory,
+        backup,
+        dest: env::var("PILOTAV_DEST").ok().map(|s| s.parse().unwrap()),
+        art: match setting("PROTOCOL", "sacn").as_str() {
+            "artnet" => true,
+            "sacn" => false,
+            _ => panic!("Unknown protocol"),
+        },
+        priority,
+    });
+    let listener = tokio::net::TcpListener::bind(setting("BIND", "127.0.0.1:8731"))
+        .await
+        .unwrap();
+    println!(
+        "PilotAV http://{} · sandbox",
+        listener.local_addr().unwrap()
+    );
+    let run = a.clone();
+    thread::spawn(move || engine(run, socket));
+    let auto = a.clone();
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_secs(60));
+            let _files = auto.files.lock().unwrap();
+            let d = auto.desk.lock().unwrap();
+            if d.rev == 1 {
+                continue;
+            }
+            let show = d.show.clone();
+            let name = d.name.clone();
+            drop(d);
+            let dir = auto.directory.join("autosave");
+            if let Err(e) = fs::create_dir_all(&dir)
+                .map_err(|e| e.to_string())
+                .and_then(|_| {
+                    storage::write(
+                        &storage::path(&dir, &name)?,
+                        &dir.join("previous"),
+                        &storage::snapshot(show),
+                    )
+                })
+            {
+                eprintln!("Autosave: {e}")
+            }
+        }
+    });
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../web/index.html")) }),
+        )
+        .route(
+            "/app.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/style.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css")],
+                    include_str!("../web/style.css"),
+                )
+            }),
+        )
+        .route("/login", post(login))
+        .route("/state", get(state))
+        .route("/action", post(action))
+        .with_state(a);
+    axum::serve(listener, app).await.unwrap();
 }
