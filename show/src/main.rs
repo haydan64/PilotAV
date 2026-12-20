@@ -546,7 +546,10 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 if t.obs_track.is_some() {
                     return Err("This timeline already has an OBS track".into());
                 }
-                t.obs_track = Some(automation::ObsTrack { start: 0. });
+                t.obs_track = Some(automation::ObsTrack {
+                    start: 0.,
+                    clips: vec![],
+                });
             }
             for target in targets {
                 if target.trim().is_empty()
@@ -798,6 +801,9 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 if matches!(r.action, Undo | Redo)
                     || matches!(r.action,Transport{index,..}|ObsTrack{index,..} if index==i) =>
             {
+                if !matches!(r.action, Transport { .. }) {
+                    d.obs.duration = 0.;
+                }
                 d.obs.sequence += 1
             }
             _ => {}
@@ -817,6 +823,17 @@ fn apply(a: &App, r: Request, user: String) -> Api {
 struct SelectionQuery {
     expression: String,
     selection: Vec<u32>,
+}
+async fn obs_scenes(State(a): State<Shared>, h: HeaderMap) -> Api {
+    if authorize(&a, &h)? != "operator" {
+        return Err((StatusCode::FORBIDDEN, "Operator required".into()));
+    }
+    let result = tokio::task::spawn_blocking(obs::scenes)
+        .await
+        .map_err(|_| bad("OBS query failed".into()))?;
+    result
+        .map(Json)
+        .map_err(|err| (StatusCode::BAD_GATEWAY, err))
 }
 async fn resolve_selection(
     State(a): State<Shared>,
@@ -1064,6 +1081,7 @@ async fn main() {
         .route("/login", post(login))
         .route("/state", get(state))
         .route("/files", get(files))
+        .route("/obs/scenes", get(obs_scenes))
         .route("/resolve", post(resolve_selection))
         .route("/action", post(action))
         .with_state(a);

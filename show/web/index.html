@@ -659,6 +659,39 @@
       aria-label="Timeline actions"
       hidden
     ></div>
+    <dialog id="sceneDialog">
+      <form id="sceneForm">
+        <h2 id="sceneTitle">Add OBS scene</h2>
+        <label>Program scene<select id="sceneChoice" required></select></label>
+        <div class="row">
+          <small id="sceneResult" role="status"></small
+          ><span class="space"></span
+          ><button id="refreshScenes" type="button">Refresh</button>
+        </div>
+        <label
+          >Start on timeline · seconds<input
+            id="sceneTime"
+            type="number"
+            min="0"
+            step="0.001"
+            required
+        /></label>
+        <small
+          >Media starts at zero here. This scene stays on Program until the next
+          scene clip.</small
+        >
+        <small id="sceneLive" hidden
+          >OBS control is live. Saving may change Program immediately.</small
+        >
+        <output id="sceneError" class="err"></output>
+        <div class="row">
+          <button type="button" id="deleteScene">Delete clip…</button
+          ><span class="space"></span
+          ><button type="button" id="cancelScene">Cancel</button
+          ><button id="saveScene" class="primary">Add scene</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="newTracks">
       <form id="tracksForm">
         <div class="row">

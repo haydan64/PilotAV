@@ -104,6 +104,16 @@ impl Client {
         }
         Ok(d["responseData"].take())
     }
+    fn scene_list(&mut self) -> Result<Value> {
+        let d = self.request("GetSceneList", json!({}))?;
+        let names: Vec<_> = d["scenes"]
+            .as_array()
+            .ok_or("Invalid OBS scene list")?
+            .iter()
+            .filter_map(|scene| scene["sceneName"].as_str())
+            .collect();
+        Ok(json!({"scenes":names,"current":d["currentProgramSceneName"]}))
+    }
     fn program(&mut self) -> Result<String> {
         let d = self.request("GetCurrentProgramScene", json!({}))?;
         d["currentProgramSceneName"]
@@ -150,26 +160,56 @@ impl Client {
     }
 }
 
-#[derive(Clone, Copy)]
+fn configured_client() -> Result<Client> {
+    let addr = env::var("PILOTAV_OBS_ADDR").unwrap_or_else(|_| "127.0.0.1:4455".into());
+    let password = env::var("PILOTAV_OBS_PASSWORD").unwrap_or_default();
+    Client::connect(&addr, &password)
+}
+pub fn scenes() -> Result<Value> {
+    let mut client = configured_client()?;
+    client.scene_list()
+}
+#[derive(Clone)]
 struct Target {
     session: u64,
     sequence: u64,
     ms: i64,
     playing: bool,
+    scene: Option<String>,
+    origin: f64,
+    waiting: bool,
 }
 fn target(app: &Shared) -> Option<Target> {
     let d = app.desk.lock().unwrap();
     let name = d.obs.timeline.as_ref()?;
     let t = d.show.timelines.iter().find(|t| &t.name == name)?;
-    let elapsed = t.position - t.obs_track.as_ref()?.start;
-    Some(Target {
-        session: d.obs.session,
-        sequence: d.obs.sequence,
-        ms: (elapsed.max(0.) * 1000.).round() as i64,
-        playing: t.playing && elapsed >= 0.,
-    })
+    Some(timeline_target(t, d.obs.session, d.obs.sequence))
 }
-fn commands(status: &Value, t: Target, force: bool) -> Vec<(&'static str, Value)> {
+fn timeline_target(
+    t: &pilotav_lighting::automation::Timeline,
+    session: u64,
+    sequence: u64,
+) -> Target {
+    let track = t.obs_track.as_ref().expect("linked track");
+    let active = track.active(t.position);
+    let origin = active.map_or(track.start, |c| c.start);
+    let waiting = !track.clips.is_empty() && active.is_none();
+    let elapsed = t.position - origin;
+    Target {
+        session,
+        sequence,
+        origin,
+        waiting,
+        scene: active.map(|clip| clip.scene.clone()),
+        ms: if waiting {
+            0
+        } else {
+            (elapsed.max(0.) * 1000.).round() as i64
+        },
+        playing: !waiting && t.playing && elapsed >= 0.,
+    }
+}
+fn commands(status: &Value, t: &Target, force: bool) -> Vec<(&'static str, Value)> {
     let duration = status["mediaDuration"].as_i64().unwrap_or(0);
     if duration <= 0 {
         return vec![];
@@ -216,12 +256,32 @@ struct Follow {
 impl Follow {
     fn update(
         &mut self,
-        t: Target,
+        t: &Target,
         force: bool,
         current: impl Fn() -> bool,
     ) -> Result<(String, f64)> {
         let c = &mut self.client;
-        let scene = c.program()?;
+        if t.waiting && self.scene.is_empty() {
+            return Ok(("Waiting for first scene".into(), 0.));
+        }
+        let mut scene = c.program()?;
+        if t.waiting && scene != self.scene {
+            self.scene.clear();
+            return Ok(("Waiting for first scene".into(), 0.));
+        }
+        if let Some(desired) = &t.scene
+            && desired != &scene
+        {
+            if !current() {
+                return Ok(("Playhead moved".into(), 0.));
+            }
+            c.request("SetCurrentProgramScene", json!({"sceneName":desired}))
+                .map_err(|e| format!("Cannot select {desired} · {e}"))?;
+            scene = c.program()?;
+            if &scene != desired {
+                return Ok((format!("Switching to {desired}…"), 0.));
+            }
+        }
         let inputs = c.sources(&scene)?;
         let mut count = 0;
         let mut end = 0;
@@ -253,14 +313,17 @@ impl Follow {
             "{scene} · {count} synced · {} unavailable",
             inputs.len() - count
         );
+        if t.waiting {
+            self.scene.clear();
+            self.inputs.clear();
+            return Ok(("Waiting for first scene".into(), 0.));
+        }
         self.scene = scene;
         self.inputs = inputs;
         Ok((label, end as f64 / 1000.))
     }
 }
 pub fn start(app: Shared) {
-    let addr = env::var("PILOTAV_OBS_ADDR").unwrap_or_else(|_| "127.0.0.1:4455".into());
-    let password = env::var("PILOTAV_OBS_PASSWORD").unwrap_or_default();
     thread::spawn(move || {
         let mut link = None;
         let mut last: Option<Target> = None;
@@ -272,10 +335,15 @@ pub fn start(app: Shared) {
                 last = None;
                 continue;
             };
-            let fresh = last.is_none_or(|p| p.session != t.session);
+            let fresh = last.as_ref().is_none_or(|p| p.session != t.session);
             let force = fresh
-                || last.is_some_and(|p| {
-                    p.sequence != t.sequence || p.playing != t.playing || p.ms > t.ms
+                || last.as_ref().is_some_and(|p| {
+                    p.sequence != t.sequence
+                        || p.origin != t.origin
+                        || p.waiting != t.waiting
+                        || p.scene != t.scene
+                        || p.playing != t.playing
+                        || p.ms > t.ms
                 });
             if !fresh && Instant::now() < due && (!force || link.is_none()) {
                 continue;
@@ -283,11 +351,14 @@ pub fn start(app: Shared) {
             if fresh {
                 link = None
             }
-            last = Some(t);
+            last = Some(t.clone());
             let current = || {
                 target(&app).is_some_and(|p| {
                     p.session == t.session
                         && p.sequence == t.sequence
+                        && p.origin == t.origin
+                        && p.waiting == t.waiting
+                        && p.scene == t.scene
                         && p.playing == t.playing
                         && p.ms >= t.ms
                 })
@@ -296,17 +367,17 @@ pub fn start(app: Shared) {
                 let reconnect = link.is_none();
                 if reconnect {
                     link = Some(Follow {
-                        client: Client::connect(&addr, &password)?,
+                        client: configured_client()?,
                         scene: String::new(),
                         inputs: vec![],
                     });
                 }
                 link.as_mut()
                     .unwrap()
-                    .update(t, force || reconnect, current)
+                    .update(&t, force || reconnect, current)
             })();
             let mut d = app.desk.lock().unwrap();
-            if d.obs.session != t.session {
+            if d.obs.session != t.session || d.obs.sequence != t.sequence {
                 continue;
             }
             match result {
@@ -335,29 +406,71 @@ mod tests {
             playing,
             session: 1,
             sequence: 0,
+            origin: 0.,
+            scene: None,
+            waiting: false,
+        }
+    }
+    #[test]
+    fn clip_clock_resets_on_seek_and_repeated_scenes() {
+        use pilotav_lighting::automation::{ObsTrack, SceneClip, Timeline};
+        let mut t = Timeline {
+            playing: true,
+            obs_track: Some(ObsTrack {
+                start: 3.,
+                clips: vec![
+                    SceneClip {
+                        start: 8.,
+                        scene: "Intro".into(),
+                    },
+                    SceneClip {
+                        start: 12.,
+                        scene: "Intro".into(),
+                    },
+                    SceneClip {
+                        start: 15.,
+                        scene: "Outro".into(),
+                    },
+                ],
+            }),
+            ..Default::default()
+        };
+        assert!(timeline_target(&t, 1, 0).waiting);
+        for (at, scene, ms) in [
+            (8., "Intro", 0),
+            (10.5, "Intro", 2500),
+            (12., "Intro", 0),
+            (16., "Outro", 1000),
+            (8.125, "Intro", 125),
+        ] {
+            t.position = at;
+            let target = timeline_target(&t, 1, 0);
+            assert_eq!(target.scene.as_deref(), Some(scene));
+            assert_eq!(target.ms, ms);
+            assert!(target.playing);
         }
     }
     #[test]
     fn transport_and_drift() {
         let mut status =
             json!({"mediaDuration":5000,"mediaCursor":990,"mediaState":"OBS_MEDIA_STATE_PLAYING"});
-        assert!(commands(&status, position(1000, true), false).is_empty());
+        assert!(commands(&status, &position(1000, true), false).is_empty());
         assert_eq!(
-            commands(&status, position(1000, true), true)[0].1["mediaCursor"],
+            commands(&status, &position(1000, true), true)[0].1["mediaCursor"],
             1000
         );
         assert_eq!(
-            commands(&status, position(1500, true), false)[0].1["mediaCursor"],
+            commands(&status, &position(1500, true), false)[0].1["mediaCursor"],
             1500
         );
-        let end = commands(&status, position(8000, true), false);
+        let end = commands(&status, &position(8000, true), false);
         assert_eq!(
             end[0].1["mediaAction"],
             "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE"
         );
         assert_eq!(end[1].1["mediaCursor"], 4999);
         status["mediaState"] = json!("OBS_MEDIA_STATE_PAUSED");
-        let play = commands(&status, position(1200, true), true);
+        let play = commands(&status, &position(1200, true), true);
         assert_eq!(play[0].1["mediaCursor"], 1200);
         assert_eq!(
             play[1].1["mediaAction"],
@@ -365,11 +478,11 @@ mod tests {
         );
         status["mediaState"] = json!("OBS_MEDIA_STATE_ENDED");
         assert_eq!(
-            commands(&status, position(0, false), true)[0].1["mediaAction"],
+            commands(&status, &position(0, false), true)[0].1["mediaAction"],
             "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART"
         );
         status["mediaDuration"] = json!(0);
-        assert!(commands(&status, position(0, false), true).is_empty());
+        assert!(commands(&status, &position(0, false), true).is_empty());
     }
     #[test]
     fn program_changes_and_visible_nested_media() {
@@ -389,11 +502,21 @@ mod tests {
                 .unwrap();
             let mut writes = vec![];
             let mut scene = "A";
+            let mut switches = 0;
             while writes.len() < 4 {
                 let msg = read(&mut ws);
                 let d = &msg["d"];
                 let data = &d["requestData"];
                 let result = match d["requestType"].as_str().unwrap() {
+                    "GetSceneList" => {
+                        json!({"currentProgramSceneName":"A","scenes":[{"sceneName":"A"},{"sceneName":"B"}]})
+                    }
+                    "SetCurrentProgramScene" => {
+                        assert_eq!(data["sceneName"], "B");
+                        switches += 1;
+                        scene = "B";
+                        json!({})
+                    }
                     "GetCurrentProgramScene" => json!({"currentProgramSceneName":scene}),
                     "GetSceneItemList" if data["sceneName"] == "A" => json!({"sceneItems":[
                         {"sourceName":"hidden","inputKind":"ffmpeg_source","sceneItemEnabled":false},
@@ -411,18 +534,17 @@ mod tests {
                     }
                     "SetMediaInputCursor" => {
                         writes.push(data.clone());
-                        if writes.len() == 2 {
-                            scene = "B"
-                        }
                         json!({})
                     }
                     other => panic!("{other}"),
                 };
                 ws.send(Message::text(json!({"op":7,"d":{"requestId":d["requestId"],"requestStatus":{"result":true},"responseData":result}}).to_string())).unwrap();
             }
+            assert_eq!(switches, 1);
             writes
         });
-        let client = Client::connect(&addr.to_string(), "").unwrap();
+        let mut client = Client::connect(&addr.to_string(), "").unwrap();
+        assert_eq!(client.scene_list().unwrap()["scenes"], json!(["A", "B"]));
         let mut follow = Follow {
             client,
             scene: String::new(),
@@ -430,19 +552,23 @@ mod tests {
         };
         assert_eq!(
             follow
-                .update(position(1234, false), true, || true)
+                .update(&position(1234, false), true, || true)
                 .unwrap()
                 .1,
             3.
         );
-        follow
-            .update(position(1234, false), false, || true)
-            .unwrap();
+        let mut clip = position(0, false);
+        clip.scene = Some("B".into());
+        clip.origin = 8.;
+        follow.update(&clip, true, || true).unwrap();
         let writes = mock.join().unwrap();
         assert_eq!(
             writes,
             ["videoA", "shared", "videoB", "shared"]
-                .map(|name| json!({"inputName":name,"mediaCursor":1234}))
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| json!({"inputName":name,"mediaCursor":if i<2{1234}else{0}}))
+                .collect::<Vec<_>>()
         );
     }
 }

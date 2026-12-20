@@ -129,8 +129,21 @@ pub struct Marker {
     pub repeat: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
+pub struct SceneClip {
+    pub start: f64,
+    pub scene: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ObsTrack {
     pub start: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<SceneClip>,
+}
+impl ObsTrack {
+    pub fn active(&self, position: f64) -> Option<&SceneClip> {
+        let n = self.clips.partition_point(|clip| clip.start <= position);
+        n.checked_sub(1).map(|i| &self.clips[i])
+    }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Timeline {
@@ -269,6 +282,20 @@ impl Show {
                 .is_some_and(|track| !track.start.is_finite() || track.start < 0.)
             {
                 return Err("OBS track start must be a non-negative time".into());
+            }
+            if let Some(track) = &t.obs_track
+                && (track
+                    .clips
+                    .windows(2)
+                    .any(|pair| pair[0].start >= pair[1].start)
+                    || track.clips.iter().any(|clip| {
+                        clip.start < 0.
+                            || !clip.start.is_finite()
+                            || clip.scene.trim().is_empty()
+                            || clip.scene.len() > 1024
+                    }))
+            {
+                return Err("Each OBS clip needs a scene and a unique, ordered start time".into());
             }
             for track in &t.tracks {
                 let nested = track.target.starts_with('@');
@@ -428,13 +455,21 @@ impl Show {
             let end = media
                 .filter(|(name, _)| *name == t.name)
                 .map_or(0., |(_, end)| {
-                    if end == 0.
+                    let last = t.obs_track.as_ref().and_then(|track| track.clips.last());
+                    if last.is_some_and(|clip| t.position < clip.start || end == 0.) {
+                        // An earlier video ending must not stop the clock before the next scene.
+                        f64::INFINITY
+                    } else if end == 0.
                         && t.tracks.iter().all(|track| track.clips.is_empty())
                         && t.markers.is_empty()
                     {
                         f64::INFINITY
                     } else {
-                        (end + t.obs_track.as_ref().map_or(0., |track| track.start)).max(t.position)
+                        (end + last.map_or_else(
+                            || t.obs_track.as_ref().map_or(0., |track| track.start),
+                            |clip| clip.start,
+                        ))
+                        .max(t.position)
                     }
                 });
             t.advance_to(dt, false, end)

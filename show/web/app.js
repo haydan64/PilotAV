@@ -1053,7 +1053,7 @@ async function toggleObs() {
     await ask(
       "Enable live OBS control for " +
         t.name +
-        "? This moves visible media in Program immediately, even with lighting disarmed.",
+        "? This can switch Program and move visible media immediately, even with lighting disarmed.",
     )
   ) {
     return send({ op: "obs", index: i, rev });
@@ -1304,7 +1304,11 @@ function renderTimeline(changed) {
     let duration = Math.max(
       60,
       p + 10,
-      t.obs_track ? t.obs_track.start + (linked ? obs.duration : 0) + 10 : 0,
+      t.obs_track
+        ? (t.obs_track.clips?.at(-1)?.start ?? t.obs_track.start) +
+            (linked ? obs.duration : 0) +
+            10
+        : 0,
     );
     for (const tr of t.tracks)
       for (const c of tr.clips)
@@ -1343,23 +1347,63 @@ function renderTimeline(changed) {
         '<label><input type="checkbox" aria-label="Enable live OBS control" id="obsEnabled" ' +
           (linked ? "checked " : "") +
           disabled +
-          '>OBS</label><button id="removeObs" title="Remove OBS track" ' +
+          '>OBS</label><button id="addScene" title="Add scene at playhead" ' +
+          disabled +
+          '>+ Scene</button><button id="removeObs" title="Remove OBS track" ' +
           disabled +
           ">×</button>",
         "obsLane" + (linked ? " live" : ""),
       );
+      const scenes = t.obs_track.clips || [];
+      html += '<div class="obsRail" style="left:' + l + 'px">';
+      if (!scenes.length) {
+        html +=
+          '<div class="obsMedia" style="left:' +
+          t.obs_track.start * z +
+          "px;width:" +
+          (linked && obs.duration
+            ? obs.duration * z + "px"
+            : "calc(100% - " + t.obs_track.start * z + "px)") +
+          '"></div>';
+      }
+      scenes.forEach((clip, j) => {
+        const start = clip.start * z;
+        const end = scenes[j + 1]?.start * z;
+        const span = Number.isFinite(end) ? end - start : width - l - start;
+        html +=
+          '<button class="sceneClip" data-scene="' +
+          j +
+          '" draggable="' +
+          (state.user === "operator") +
+          '" style="left:' +
+          start +
+          "px;width:" +
+          Math.max(2, span - 2) +
+          'px" title="' +
+          esc(
+            clip.scene +
+              " · " +
+              clip.start +
+              " s · Click to edit or drag to move",
+          ) +
+          '" ' +
+          disabled +
+          ">" +
+          esc(clip.scene) +
+          " · " +
+          clip.start +
+          " s</button>";
+      });
       html +=
-        '<div class="obsMedia" style="left:' +
-        (l + t.obs_track.start * z) +
-        "px;width:" +
-        (linked && obs.duration
-          ? obs.duration * z + "px"
-          : "calc(100% - " + (l + t.obs_track.start * z) + "px)") +
-        '"></div><output><button id="obsStart" title="Set OBS start time" ' +
-        disabled +
-        ">" +
-        t.obs_track.start +
-        ' s</button> <small id="obsStatus"></small></output></div>';
+        "</div><output>" +
+        (!scenes.length
+          ? '<button id="obsStart" title="Set default media start" ' +
+            disabled +
+            ">" +
+            t.obs_track.start +
+            " s</button> "
+          : "") +
+        '<small id="obsStatus"></small></output></div>';
     }
     t.tracks.forEach((tr, i) => {
       html += lane(
@@ -1440,9 +1484,23 @@ function renderTimeline(changed) {
         e.preventDefault();
         toggleObs();
       };
-      $("obsStart").onclick = changeObsStart;
+      if ($("obsStart")) $("obsStart").onclick = changeObsStart;
+      $("addScene").onclick = () => openScene(current().position);
+      all("[data-scene]").forEach(
+        (b) =>
+          (b.onclick = () => {
+            const j = +b.dataset.scene;
+            openScene(current().obs_track.clips[j].start, j);
+          }),
+      );
       $("removeObs").onclick = removeObs;
     }
+  }
+  if (t.obs_track) {
+    const active = (t.obs_track.clips || []).findLastIndex((c) => c.start <= p);
+    all("[data-scene]").forEach((b) =>
+      b.classList.toggle("active", +b.dataset.scene === active),
+    );
   }
   if (t.obs_track)
     $("obsStatus").textContent = linked
@@ -1450,11 +1508,23 @@ function renderTimeline(changed) {
         (obs.duration ? " · " + obs.duration.toFixed(2) + " s" : "")
       : obs.timeline
         ? "OBS follows " + obs.timeline
-        : "Program media · Off";
+        : "Control off · Add a scene here or right-click a time";
   if ($("head")) $("head").style.left = l + p * z + "px";
 }
 let drag = null;
 $("roll").ondragstart = (e) => {
+  const scene = e.target.closest("[data-scene]");
+  if (scene) {
+    drag = {
+      scene: +scene.dataset.scene,
+      track: current().obs_track,
+      index: index(),
+      rev: state.rev,
+      dx: e.clientX - scene.getBoundingClientRect().left,
+    };
+    e.dataTransfer.setData("text/plain", "PilotAV scene clip");
+    return;
+  }
   const b = e.target.closest("button[data-clip]");
   if (!b) return;
   const track = +b.closest(".lane").dataset.tr,
@@ -1473,6 +1543,25 @@ $("roll").ondragover = (e) => {
 };
 $("roll").ondrop = (e) => {
   e.preventDefault();
+  if (drag?.scene != null) {
+    const d = drag;
+    drag = null;
+    const lane = e.target.closest(".obsLane");
+    if (!lane || d.rev !== state.rev || d.index !== index()) return;
+    const start = Math.max(
+      0,
+      Math.round(
+        ((e.clientX -
+          d.dx -
+          lane.getBoundingClientRect().left -
+          num("labels")) *
+          100) /
+          num("zoom"),
+      ) / 100,
+    );
+    saveSceneChange(d, { ...d.track.clips[d.scene], start });
+    return;
+  }
   const lane = e.target.closest("[data-tr]");
   if (!lane || !drag || state.rev !== drag.rev) return;
   const c = current().tracks[drag.track].clips[drag.remove];
@@ -1633,6 +1722,7 @@ document.addEventListener("keydown", (e) => {
   if (
     !online ||
     !$("timelineMenu").hidden ||
+    $("sceneDialog").open ||
     $("newTracks").open ||
     $("msCreate").open ||
     $("patchDialog").open ||
@@ -1995,7 +2085,21 @@ function openTimelineMenu(target, x, y) {
       toggleObs,
       operator,
     );
-    item("Set start time…", changeObsStart, operator);
+    const sceneButton = target.closest("[data-scene]");
+    if (sceneButton) {
+      const j = +sceneButton.dataset.scene,
+        clip = t.obs_track.clips[j];
+      item("Edit scene clip…", () => openScene(clip.start, j), operator);
+      item(
+        "Delete scene clip…",
+        () => deleteSceneClip({ scene: j, index: ti, track: t.obs_track, rev }),
+        operator,
+        true,
+      );
+    }
+    item("Add scene here…", () => openScene(time), operator);
+    if (!t.obs_track.clips?.length)
+      item("Set start time…", changeObsStart, operator);
     item("Delete OBS track…", removeObs, operator, true);
   } else if (track) {
     if (clip) {
@@ -2146,3 +2250,107 @@ document.addEventListener(
 $("roll").addEventListener("scroll", () => closeTimelineMenu());
 window.addEventListener("resize", () => closeTimelineMenu());
 window.addEventListener("blur", () => closeTimelineMenu());
+
+let sceneEdit = null;
+function openScene(start, scene = null) {
+  sceneEdit = {
+    scene,
+    index: index(),
+    track: current().obs_track,
+    rev: state.rev,
+  };
+  $("sceneTitle").textContent =
+    scene == null ? "Add OBS scene" : "Edit OBS scene";
+  $("sceneTime").value = Number(start.toFixed(3));
+  $("saveScene").textContent = scene == null ? "Add scene" : "Save clip";
+  $("deleteScene").hidden = scene == null;
+  $("sceneLive").hidden = state.obs.timeline !== current().name;
+  $("sceneError").textContent = "";
+  $("sceneChoice").replaceChildren();
+  $("sceneDialog").showModal();
+  refreshScenes();
+}
+async function refreshScenes() {
+  const edit = sceneEdit,
+    choice = $("sceneChoice"),
+    previous = choice.value || edit.track.clips?.[edit.scene]?.scene;
+  $("refreshScenes").disabled =
+    choice.disabled =
+    $("saveScene").disabled =
+      true;
+  $("sceneResult").textContent = "Reading OBS scenes…";
+  try {
+    const { scenes, current } = await api("obs/scenes");
+    if (sceneEdit !== edit) return;
+    choice.replaceChildren(...scenes.map((name) => new Option(name, name)));
+    if (previous && !scenes.includes(previous)) {
+      choice.prepend(new Option("Unavailable · " + previous, ""));
+      choice.value = "";
+    } else if (scenes.includes(previous || current))
+      choice.value = previous || current;
+    choice.disabled = $("saveScene").disabled = !scenes.length;
+    $("sceneResult").textContent = scenes.length
+      ? "On Program · " + current
+      : "No OBS scenes available";
+  } catch (e) {
+    if (sceneEdit === edit)
+      $("sceneResult").textContent =
+        e.message + " · Check OBS WebSocket settings";
+  } finally {
+    if (sceneEdit === edit) $("refreshScenes").disabled = false;
+  }
+}
+$("refreshScenes").onclick = refreshScenes;
+$("cancelScene").onclick = () => $("sceneDialog").close();
+$("sceneDialog").onclose = () => {
+  sceneEdit = null;
+};
+async function saveSceneChange(edit, clip) {
+  const report = (msg) =>
+    $("sceneDialog").open
+      ? ($("sceneError").textContent = msg)
+      : tell(msg, true);
+  if (edit.rev !== state.rev || edit.index !== index())
+    return report("Timeline changed. Reopen the clip.");
+  const clips = (edit.track.clips || []).filter((_, i) => i !== edit.scene);
+  if (clip) {
+    if (clips.some((c) => c.start === clip.start))
+      return report(
+        "A scene already starts at this time. Edit it or choose another time.",
+      );
+    clips.push(clip);
+    clips.sort((a, b) => a.start - b.start);
+  }
+  if (
+    await send({
+      op: "obsTrack",
+      index: edit.index,
+      track: { ...edit.track, clips },
+      rev: edit.rev,
+    })
+  ) {
+    if (sceneEdit === edit) $("sceneDialog").close();
+  } else report($("feedback").textContent || "Unable to update scene clip");
+}
+async function deleteSceneClip(edit) {
+  if (
+    await ask(
+      "Delete the scene clip for " +
+        edit.track.clips[edit.scene].scene +
+        "? " +
+        (edit.track.clips.length === 1
+          ? "Without clips, the enabled track follows current Program media."
+          : "The preceding scene will extend to the next clip."),
+    )
+  )
+    await saveSceneChange(edit, null);
+}
+$("deleteScene").onclick = () => deleteSceneClip(sceneEdit);
+$("sceneForm").onsubmit = (e) => {
+  e.preventDefault();
+  if (!$("saveScene").disabled && $("sceneChoice").value)
+    saveSceneChange(sceneEdit, {
+      start: num("sceneTime"),
+      scene: $("sceneChoice").value,
+    });
+};

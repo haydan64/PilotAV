@@ -270,7 +270,10 @@ fn obs_track_extends_empty_timeline_by_start_and_duration() {
     let mut s = rig();
     s.timelines.push(Timeline {
         name: "Video".into(),
-        obs_track: Some(ObsTrack { start: 2.5 }),
+        obs_track: Some(ObsTrack {
+            start: 2.5,
+            clips: vec![],
+        }),
         playing: true,
         ..Default::default()
     });
@@ -332,4 +335,34 @@ fn brush_keeps_trimmed_source_time_and_other_parameters() {
         sample(&tr.clips[1].keys["intensity"], tr.clips[1].offset),
         Some(70.)
     );
+}
+
+#[test]
+fn early_video_end_does_not_skip_later_scene() {
+    let mut s = rig();
+    s.timelines.push(Timeline {
+        name: "Program".into(),
+        playing: true,
+        obs_track: Some(ObsTrack {
+            start: 0.,
+            clips: vec![
+                SceneClip {
+                    start: 8.,
+                    scene: "Intro".into(),
+                },
+                SceneClip {
+                    start: 16.,
+                    scene: "Finale".into(),
+                },
+            ],
+        }),
+        ..Default::default()
+    });
+    s.tick_with_media(8., Some(("Program", 0.)));
+    s.tick_with_media(8., Some(("Program", 2.)));
+    assert_eq!(s.timelines[0].position, 16.);
+    assert!(s.timelines[0].playing);
+    s.tick_with_media(7., Some(("Program", 5.)));
+    assert_eq!(s.timelines[0].position, 21.);
+    assert!(!s.timelines[0].playing);
 }

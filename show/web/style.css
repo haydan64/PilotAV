@@ -440,7 +440,7 @@ dialog::backdrop {
   left: var(--labels);
   width: max-content;
   max-width: 80vw;
-  padding: 13px 9px;
+  padding: 2px 8px;
   color: var(--accent);
   white-space: nowrap;
   overflow: hidden;
@@ -450,7 +450,61 @@ dialog::backdrop {
   color: #a6ecc7;
 }
 .obsLane {
-  height: 48px;
+  height: 76px;
+}
+.obsLane > b {
+  flex-wrap: wrap;
+  align-content: center;
+}
+.obsRail {
+  position: absolute;
+  top: 29px;
+  bottom: 0;
+  right: 0;
+}
+.obsRail button.sceneClip {
+  position: absolute;
+  top: 3px;
+  height: 39px;
+  padding: 0 9px;
+  background: #243b51;
+  border: 1px solid #587b98;
+  color: #e2f2fa;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  cursor: grab;
+}
+.obsRail button.sceneClip:hover,
+.obsRail button.sceneClip.active {
+  border-color: var(--amber);
+  background: #345575;
+}
+.obsLane.live .sceneClip.active {
+  background: #235248;
+  border-color: #94dbae;
+}
+.obsLane output #obsStart {
+  height: 23px;
+}
+#sceneDialog {
+  width: min(420px, 95vw);
+}
+#sceneForm {
+  gap: 10px;
+}
+#sceneResult,
+#sceneError {
+  overflow-wrap: anywhere;
+}
+#sceneLive {
+  color: var(--amber);
+}
+#sceneForm .row {
+  margin-top: 0;
+}
+#sceneError:empty {
+  display: none;
 }
 .obsLane > b {
   float: left;
