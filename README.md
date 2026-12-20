@@ -1,2 +1,63 @@
 # PilotAV
-Distributed show production, programming, and automation software built in Rust.
+
+A local Rust show controller with a browser lighting console. This is an early development build. The [complete product specification](docs/requirements.md) and [roadmap](docs/roadmap.md) include work that has yet to ship.
+
+## Run
+
+Use Rust 1.90 or newer with Cargo. On Windows use the x86_64-pc-windows-gnu host toolchain and 64-bit MinGW-w64 with binutils on PATH. No Visual Studio is required. For the existing development checkout with tools under target, run `. .\tools\windows-gnu.ps1` in PowerShell first. This only sets up the current shell. The local compiler and MinGW are ignored by Git and will be lost if you clean target. Fresh clones should use a normal rustup GNU installation and MinGW.
+
+```sh
+cargo run --locked -p pilotav-show
+```
+
+Open [the console](http://127.0.0.1:8731). Choose operator and enter the random password printed on startup. By default the server listens only on loopback and has no lighting destination. The compiled executable embeds the HTML, JavaScript and CSS. Rebuild after editing them. No internet is required at runtime.
+
+## First rehearsal
+
+1. In Fixtures, choose RGB, first channel 21, count 8, universe 1 and address 1. Click Patch. RGB uses a virtual intensity master. IRGB has a physical dimmer slot.
+2. Enter `21 Thru 28 At 75`. Click Store group with group 1 and an empty member field to use the selection. Use `Group 1 Color 30 55 100` then `Record 1`. Values are percentages. Use `21 + 23 - 21`, `Set pan 50`, `Full`, `Out`, `Home`, `Clear` or `Release`. Press / outside an input to focus the command line.
+3. Enter `Group 1 Out`, then `Go To Cue 1`. In Cues, use the sheet field to create a separate cue list on record. Set delay and fade in seconds. Click a recorded channel to edit its stored values blind or exclude it. Active cue calls retain the original snapshot until recalled. Use `Next Cue` and `Release Cue` for the current sheet.
+4. Add a timeline and a track targeting `Group 1`. Create a five-second clip with intensity at 100, then add a key at five seconds with value 0. Use Play. Expand the track label to inspect separate parameter curves. Add keys for red, green, blue or other profile parameters individually. Enter `@Act 1` to target an existing timeline named Act 1. Nested clips use start, length and offset only.
+5. Click the ruler to seek. Click a clip to edit it. Drag to move or Ctrl-drag to duplicate. Click empty track space for the paste position. Ctrl+C/V copy and paste a whole clip outside text fields. Ctrl+Z/Y undo and redo timeline edits while stopped. The range tools copy or generate local keys into the inspector. Apply the clip to commit changes. Overlap trims or splits earlier clips. Playing timelines override cues. Pausing releases timeline ownership. Stop also rewinds.
+6. Use the show name at the top to save, open, recover the previous save or open a one-minute autosave by name. Saving captures the current look, including active playback. Restored values become the base look. Opening a show disarms UDP and pauses all timelines.
+7. Output shows mapped universe bytes in sandbox. Check the [commissioning notes](docs/protocols.md) before enabling any network output.
+
+The arrow in the header opens the current workspace in another tab. The operator and optional viewer share authoritative state. Editing requires an active connection and matching show revision. Avoid editing the same object in multiple tabs.
+
+## Configuration
+
+Set environment variables before launching the executable.
+
+| Variable | Purpose and default |
+| --- | --- |
+| PILOTAV_OPERATOR | Operator password, random per run if absent |
+| PILOTAV_VIEWER | Optional read-only account password. Configured passwords must be at least 12 characters |
+| PILOTAV_BIND | HTTP socket, 127.0.0.1:8731 |
+| PILOTAV_DATA | Show directory, pilotav-data under the working directory |
+| PILOTAV_BACKUP | Previous manual saves, by default backup inside the data directory |
+| PILOTAV_START | Startup show name without extension, otherwise last saved or opened |
+| PILOTAV_DEST | Single destination IPv4 address, unset by default |
+| PILOTAV_INTERFACE | Local UDP bind address, 0.0.0.0 |
+| PILOTAV_PROTOCOL | sacn or artnet, default sacn |
+| PILOTAV_PRIORITY | sACN priority 0–200, default 100 |
+
+The built-in HTTP server has no TLS. Keep it on loopback or behind a trusted, protected transport. Both accounts use shared role credentials and eight-hour idle sessions. Do not use this build for unattended or safety-critical production. No redundancy or watchdog is present.
+
+## Verification
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --locked
+cargo test --workspace
+python tools/licenses.py
+node --check show/web/app.js
+node --test tools/keys.test.cjs
+python tools/smoke.py
+```
+
+Use Python 3.11+ and modern Node for developer checks only. The smoke test starts disposable controllers, reserves localhost UDP ports 5568 and 6454, and checks sandbox silence, emission, permissions, stale edits, blind playback and archive restoration. Run with no other local listeners on those ports.
+
+Windows GNU was tested with Rust 1.90.0. Linux and macOS builds, sustained load, physical fixtures, hardware interoperability and network partitions remain unverified. See [architecture](docs/architecture.md), [format](docs/show-format.md), [licensing](docs/licensing.md) and [known gaps](docs/roadmap.md).
+
+Licensed under the [GNU AGPL v3](LICENSE).
