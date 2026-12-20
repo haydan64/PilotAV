@@ -40,6 +40,7 @@ function tell(s, err = false) {
 function showPage(name) {
   view = pages.includes(name) ? name : "Fixtures";
   location.hash = view;
+  document.title = view + " · PilotAV";
   pages.forEach((id) => ($(id).hidden = id !== view));
   all("nav button").forEach((b) =>
     b.classList.toggle("on", b.dataset.page === view),
@@ -54,7 +55,80 @@ pages.forEach((id) => {
   document.querySelector("nav").append(b);
 });
 showPage(location.hash.slice(1));
-$("window").onclick = () => window.open(location.href, "_blank");
+// Pop-outs inherit a copy of sessionStorage from their opener. Share only selection,
+// never credentials or control commands, over a desk-specific same-origin channel.
+const linkId = (sessionStorage.pilotavLink ||= Array.from(
+  crypto.getRandomValues(new Uint32Array(4)),
+).join("-"));
+const deskLink =
+  typeof BroadcastChannel === "function"
+    ? new BroadcastChannel("pilotav-" + linkId)
+    : null;
+const seed = JSON.parse(sessionStorage.pilotavPopout || "null");
+delete sessionStorage.pilotavPopout;
+let initialSheet = seed?.sheet,
+  initialSelection = seed?.selection;
+function popOut() {
+  const url = new URL(location.href);
+  url.hash = view;
+  sessionStorage.pilotavPopout = JSON.stringify({
+    show: state.name,
+    sheet: view === "Magic" ? magic.sheetName() : null,
+    selection,
+  });
+  const popup = window.open(
+    url.href,
+    "_blank",
+    "popup=yes,width=1120,height=780,resizable=yes,scrollbars=yes",
+  );
+  delete sessionStorage.pilotavPopout;
+  if (!popup) tell("Allow pop-up windows for PilotAV and retry", true);
+  else popup.focus();
+}
+$("window").onclick = $("msPop").onclick = popOut;
+function updateSelectionLabels() {
+  const ids = selection.join(", "),
+    summary = selection.length ? "Ch " + ids : "No fixtures selected";
+  $("selected").textContent = selection.length + " selected";
+  $("selected").title = summary;
+  $("cueSelection").textContent = summary;
+  $("selectionTrack").textContent = "+ Selection (" + selection.length + ")";
+  $("selectionTrack").title = summary;
+  $("selectionTrack").disabled =
+    !selection.length ||
+    state.user !== "operator" ||
+    !state.show.timelines.length;
+}
+function shareSelection(done) {
+  deskLink?.postMessage({ show: state.name, selection, done });
+}
+function pickedFixtures() {
+  magic.endSelection();
+  shareSelection(false);
+  draw(true);
+}
+if (deskLink)
+  deskLink.onmessage = ({ data }) => {
+    if (
+      !online ||
+      !token ||
+      !data ||
+      data.show !== state.name ||
+      !Array.isArray(data.selection)
+    )
+      return;
+    const next = data.selection.filter(
+      (n) => Number.isInteger(n) && state.values[n],
+    );
+    if (data.done) magic.endSelection();
+    if (selection.join(",") !== next.join(",")) {
+      selection = next;
+      updateSelectionLabels();
+      if (view === "Magic") magic.draw();
+      if (view === "Fixtures") draw(true);
+    }
+    if (data.done) sync();
+  };
 async function api(path, body) {
   const r = await fetch("/" + path, {
     method: body ? "POST" : "GET",
@@ -104,7 +178,9 @@ async function sync(force = false) {
       data.obs.duration !== state?.obs?.duration ||
       force;
     if (!online || data.name !== state?.name) {
-      selection = [];
+      selection =
+        data.name === seed?.show && initialSelection ? initialSelection : [];
+      initialSelection = null;
       resetClip();
     }
     state = { ...state, ...data };
@@ -124,6 +200,7 @@ async function sync(force = false) {
 async function send(action, sheet = val("sheet") || "Main") {
   if (!online || busy) return false;
   busy = true;
+  const sentSelection = selection;
   try {
     const r = await api("action", {
       rev: action.rev ?? state.rev,
@@ -131,7 +208,11 @@ async function send(action, sheet = val("sheet") || "Main") {
       sheet,
       action,
     });
-    selection = r.selection || [];
+    if (
+      selection === sentSelection ||
+      selection.join(",") === sentSelection.join(",")
+    )
+      selection = r.selection || [];
     if (
       [
         "command",
@@ -139,11 +220,16 @@ async function send(action, sheet = val("sheet") || "Main") {
         "transport",
         "arm",
         "record",
+        "track",
+        "clip",
+        "editPatch",
         "open",
         "new",
       ].includes(action.op)
-    )
+    ) {
       magic.endSelection();
+      shareSelection(true);
+    }
     tell(action.line || action.op + " · OK");
     return true;
   } catch (e) {
@@ -404,7 +490,7 @@ function visible() {
 $("filter").oninput = $("lit").onchange = () => draw(true);
 $("all").onclick = () => {
   selection = visible();
-  draw(true);
+  pickedFixtures();
 };
 $("fixtures").onclick = (e) => {
   const n = Number(e.target.closest("tr")?.dataset.id);
@@ -419,7 +505,7 @@ $("fixtures").onclick = (e) => {
       ? selection.filter((i) => i !== n)
       : [...selection, n];
   else selection = [n];
-  draw(true);
+  pickedFixtures();
 };
 $("sheet").oninput = () => draw(true);
 function draw(changed, frameChanged = true) {
@@ -436,7 +522,7 @@ function draw(changed, frameChanged = true) {
       : "◆ SANDBOX";
   $("mode").className = armed || obsActive ? "live" : "";
   $("manage").disabled = armed || !selection.length || user !== "operator";
-  $("selected").textContent = selection.length + " selected";
+  updateSelectionLabels();
   $("last").textContent = user + " / " + state.last;
   if (changed) {
     $("sheets").innerHTML = Object.keys(show.sheets)
@@ -458,7 +544,7 @@ function draw(changed, frameChanged = true) {
       (b) =>
         (b.onclick = () => {
           selection = show.patch.groups[b.dataset.group].slice();
-          draw(true);
+          pickedFixtures();
         }),
     );
   }
@@ -832,8 +918,17 @@ $("raise").onclick = async () => {
     $("timeline").onchange();
   }
 };
-$("addTrack").onclick = () =>
-  editTime("track", { target: val("target") || selection.join(" + ") });
+async function addTrack(target) {
+  if (!current() || !target)
+    return tell("Select a timeline and target first", true);
+  if (await editTime("track", { target })) {
+    $("track").value = current().tracks.length - 1;
+    resetClip();
+    renderTimeline(true);
+  }
+}
+$("addTrack").onclick = () => addTrack(val("target") || selection.join(" + "));
+$("selectionTrack").onclick = () => addTrack(selection.join(" + "));
 all("[data-mode]").forEach(
   (b) => (b.onclick = () => editTime("transport", { mode: b.dataset.mode })),
 );

@@ -56,7 +56,10 @@
         <button id="file">Untitled</button>
         <nav></nav>
         <span class="space"></span><b id="mode"></b
-        ><button id="window" title="Open current workspace in a new tab">
+        ><button
+          id="window"
+          title="Pop out this workspace into a separate window"
+        >
           ↗</button
         ><button id="logout">Sign out</button>
       </header>
@@ -192,6 +195,9 @@
               <option value="1.5">150%</option>
               <option value="2">200%</option>
             </select>
+            <button id="msPop" title="Keep this sheet in a linked window">
+              ↗ Pop out sheet
+            </button>
             <button id="msEdit">Edit layout</button>
           </div>
           <div class="split">
@@ -347,6 +353,7 @@
             </div>
             <aside>
               <h2>Record snapshot</h2>
+              <small id="cueSelection"></small>
               <form id="record">
                 <label
                   >Cue number<input
@@ -399,6 +406,11 @@
               placeholder="Channel or Group 1"
               title="Channel, Group 1 or @Timeline name"
             /><button id="addTrack">+ Track</button
+            ><button
+              id="selectionTrack"
+              title="Create a track targeting the current fixture selection"
+            >
+              + Selection</button
             ><button id="marker">+ Cue marker</button
             ><span class="space"></span>Zoom<input
               id="zoom"

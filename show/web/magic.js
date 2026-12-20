@@ -680,7 +680,11 @@ function createMagicSheets() {
     if (!state || view !== "Magic") return;
     if (owner !== state.name) {
       owner = state.name;
-      idx = 0;
+      idx = Math.max(
+        0,
+        sheets().findIndex((s) => s.name === initialSheet),
+      );
+      initialSheet = null;
       edit = false;
       reset();
     }
@@ -696,7 +700,9 @@ function createMagicSheets() {
     el("Empty").hidden = !!s;
     el("Bounds").hidden = !s;
     for (const k of ["Start", "New", "Import"]) el(k).disabled = !operator();
-    el("List").disabled = el("Export").disabled = !s;
+    el("List").disabled = el("Export").disabled = el("Pop").disabled = !s;
+    document.title =
+      (s?.name || "Magic Sheets") + " · " + state.name + " · PilotAV";
     el("Edit").disabled = !operator() || !s;
     el("Edit").textContent = edit ? "Done editing" : "Edit layout";
     el("Edit").classList.toggle("primary", edit);
@@ -740,7 +746,8 @@ function createMagicSheets() {
     select([], false);
   };
   function windowDraw() {
-    $("selected").textContent = selection.length + " selected";
+    shareSelection(false);
+    updateSelectionLabels();
     draw();
   }
   board.onclick = (e) => {
@@ -827,6 +834,7 @@ function createMagicSheets() {
   };
   return {
     draw,
+    sheetName: () => sheet()?.name,
     endSelection() {
       continuing = false;
     },
