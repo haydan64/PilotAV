@@ -307,8 +307,8 @@ $("manage").onclick = () => {
   const rev = state.rev;
   $("editIds").textContent = selection.join(", ");
   $("newLabel").value = source.label;
-  $("newUniverse").value = source.universe;
-  $("newAddress").value = source.address;
+  $("newUniverse").value = source.universe || "";
+  $("newAddress").value = source.address || "";
   $("newChannel").value = Number(Object.keys(fixtures).at(-1)) + 1;
   $("operation").value = "repatch";
   $("wrap").checked = false;
@@ -371,7 +371,13 @@ function visible() {
         (!$("lit").checked || state.values[n].intensity > 0) &&
         (q.startsWith("group ")
           ? patch.groups[q.slice(6)]?.includes(n)
-          : [n, f.label, f.profile, "u" + f.universe]
+          : [
+              n,
+              f.label,
+              f.model,
+              f.profile,
+              f.universe ? "u" + f.universe : "unpatched",
+            ]
               .join(" ")
               .toLowerCase()
               .includes(q))
@@ -451,12 +457,12 @@ function draw(changed, frameChanged = true) {
           n +
           "</td><td>" +
           esc(f.label) +
-          "</td><td>" +
+          '</td><td title="' +
           esc(f.profile) +
+          '">' +
+          esc(f.model || f.profile) +
           "</td><td>" +
-          f.universe +
-          " / " +
-          f.address +
+          (f.universe ? f.universe + " / " + f.address : "Unpatched") +
           '</td><td style="background:linear-gradient(90deg,#38555b ' +
           p.intensity +
           '%,transparent 0)">' +
@@ -656,7 +662,7 @@ function renderStatus() {
   } else if (!$("lightingStats").hidden) {
     const counts = new Map();
     for (const f of Object.values(show.patch.fixtures))
-      counts.set(f.universe, (counts.get(f.universe) || 0) + 1);
+      if (f.universe) counts.set(f.universe, (counts.get(f.universe) || 0) + 1);
     $("lightingStats").innerHTML =
       statusTable(
         ["Lighting", "Current value"],

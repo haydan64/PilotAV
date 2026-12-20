@@ -5,6 +5,9 @@ impl Patch {
     pub fn render(&self, look: &Look) -> Frames {
         let mut frames = Frames::new();
         for (id, f) in &self.fixtures {
+            if f.unassigned() {
+                continue;
+            }
             let frame = frames
                 .entry(self.output(f.universe))
                 .or_insert_with(|| vec![0; 512]);
@@ -70,6 +73,7 @@ mod tests {
         let mut p = Patch::default();
         p.routes.insert(1, 300);
         let f = Fixture {
+            model: String::new(),
             label: "Front".into(),
             address: 508,
             universe: 1,

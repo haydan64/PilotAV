@@ -6,6 +6,7 @@ fn rig() -> Show {
             21,
             8,
             Fixture {
+                model: String::new(),
                 universe: 1,
                 address: 1,
                 label: "Side".into(),
@@ -232,4 +233,34 @@ fn late_tick_respects_every_boundary() {
     t.advance(6.25, false);
     assert_eq!(t.position, 2.25);
     assert!(t.playing);
+}
+
+#[test]
+fn unassigned_channels_keep_their_model_and_do_not_emit() {
+    let mut s = rig();
+    let mut fixture = s.patch.fixtures[&21].clone();
+    fixture.model = "Wash 3ch".into();
+    fixture.universe = 0;
+    assert!(s.patch.add(50, 1, fixture.clone()).is_err());
+    fixture.address = 0;
+    s.patch.add(50, 2, fixture.clone()).unwrap();
+    for i in [50, 51] {
+        s.base.insert(i, fixture.home().unwrap());
+    }
+    s.command("50 Full", &[], "A").unwrap();
+    let mut s: Show = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+    s.validate().unwrap();
+    assert_eq!(s.patch.fixtures[&50].model, "Wash 3ch");
+    assert_eq!(s.patch.render(&s.evaluate().0).len(), 1);
+    s.edit_patch(
+        &[50],
+        &patch_edit::PatchEdit::Repatch {
+            universe: 3,
+            address: 1,
+            wrap: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(&s.patch.render(&s.evaluate().0)[&3][..3], &[255; 3]);
+    assert!(s.patch.fixtures[&51].unassigned());
 }

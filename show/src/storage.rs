@@ -116,6 +116,37 @@ fn save_history(p: &Path, z: &mut ZipWriter<File>) -> Result<()> {
     }
     Ok(())
 }
+/// Validate and initialize imported channels before publishing a new archive.
+pub fn create_from_patch(
+    path: &Path,
+    patch: pilotav_lighting::Patch,
+    source: Option<&Path>,
+) -> Result<()> {
+    if path.extension().is_none_or(|s| s != "pilotav") || path.try_exists().map_err(error)? {
+        return Err("Choose an unused .pilotav filename".into());
+    }
+    let mut show = source.map(read).transpose()?.unwrap_or_default();
+    if !patch.groups.is_empty() || !patch.routes.is_empty() {
+        return Err("Import fixtures only".into());
+    }
+    for (id, f) in patch.fixtures {
+        if show.patch.fixtures.contains_key(&id) {
+            return Err(format!("Channel {id} already exists"));
+        }
+        show.base.insert(id, f.home()?);
+        show.patch.fixtures.insert(id, f);
+    }
+    show.validate()?;
+    let staging = path.with_extension(format!("{}.tmp", crate::token()));
+    let result = write(&staging, &staging, &show, false).and_then(|_| {
+        // Atomic no-clobber publication, even if another writer won the race.
+        fs::hard_link(&staging, path).map_err(error)
+    });
+    if staging.exists() {
+        fs::remove_file(staging).map_err(error)?
+    }
+    result
+}
 pub fn write(path: &Path, backup: &Path, show: &Show, history: bool) -> Result<()> {
     let previous = path.try_exists().map_err(error)?;
     if previous && history {

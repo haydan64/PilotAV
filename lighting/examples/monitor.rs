@@ -6,6 +6,7 @@ fn main() -> Result<()> {
         1,
         128,
         Fixture {
+            model: String::new(),
             label: String::new(),
             address: 1,
             universe: 1,

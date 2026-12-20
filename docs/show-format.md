@@ -1,7 +1,19 @@
 # Show files
 A .pilotav file is a ZIP archive containing show.json. The integer version selects a migration path. Reject unknown versions. Never store credentials, physical arming state or media bytes here. Store clock positions separately from runtime play flags.
 
+## Single-part Ion CSV import
+
+Use the current build of the Show Engine for offline conversion. Supply a JSON object mapping exact Fixture names to PilotAV profiles, for example `{"Wash 4ch":"intensity,red,green,blue"}`. Check the slot order against the fixture personality before enabling output. Run from the project root with a new destination filename.
+
+```powershell
+python tools/ion_patch.py patch.csv profiles.json "pilotav-data/New Show.pilotav" --engine target/debug/pilotav-show.exe --source "pilotav-data/Original.pilotav"
+```
+
+Omit --source to start from an empty show. The importer validates single-part rows, channel uniqueness, absolute addresses, slot overlap and compatibility with any existing patch. It does not replace existing files or change the running engine. The destination filesystem must support hard links. Open the resulting file in the show browser.
+
 ## Version 1
+
+Fixtures can retain the original model separately from the operator label and slot profile. A universe and address both equal to zero represent an unassigned channel. Such channels participate in programming but emit no DMX. Search for Unpatched and use Edit selection to assign addresses. Earlier builds reject these channels.
 
 The writer stores an uncompressed show.json and optional history entries. The JSON root contains version and show. Show contains patch (fixtures, groups and routes), base (resolved percentage values per channel), manual (empty at save), sheets keyed by name and cue number, and timelines in priority order. Positions, lengths, delays, fades and local key times are seconds. A clip offset advances the local sampling origin after a trim. Track targets use the command selection grammar or @ followed by the child timeline name.
 

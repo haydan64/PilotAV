@@ -438,13 +438,13 @@ fn apply(a: &App, r: Request, user: String) -> Api {
         Arm { enable } => {
             if *enable
                 && (a.network.dest == Destination::Disabled
-                    || d.show.patch.fixtures.is_empty()
+                    || d.show.patch.fixtures.values().all(Fixture::unassigned)
                     || (a.network.art
                         && d.show
                             .patch
                             .fixtures
                             .values()
-                            .any(|f| d.show.patch.output(f.universe) > 32767)))
+                            .any(|f| !f.unassigned() && d.show.patch.output(f.universe) > 32767)))
             {
                 return Err(bad("Check destination, patch and universe limits".into()));
             }
@@ -629,6 +629,22 @@ fn engine(a: Shared, socket: UdpSocket) {
 }
 #[tokio::main]
 async fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--create-from-patch")) {
+        let result = std::env::args_os()
+            .nth(2)
+            .ok_or_else(|| "Supply an output .pilotav path".to_owned())
+            .and_then(|p| {
+                let patch: Patch =
+                    serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
+                let original = std::env::args_os().nth(3).map(PathBuf::from);
+                storage::create_from_patch(std::path::Path::new(&p), patch, original.as_deref())
+            });
+        if let Err(e) = result {
+            eprintln!("Cannot create show: {e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     let directory = PathBuf::from(setting("DATA", "pilotav-data"));
     fs::create_dir_all(&directory).unwrap();
     let backup = env::var_os("PILOTAV_BACKUP")

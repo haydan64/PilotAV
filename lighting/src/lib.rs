@@ -8,12 +8,18 @@ pub type Look = Map<u32, Values>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Fixture {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
     pub label: String,
     pub universe: u16,
     pub address: u16,
     pub profile: String,
 }
 impl Fixture {
+    /// A logical channel may exist before a physical address is assigned.
+    pub fn unassigned(&self) -> bool {
+        self.universe == 0 && self.address == 0
+    }
     pub fn slots(&self) -> Result<Vec<&str>> {
         let slots = match self.profile.as_str() {
             "Dimmer" => vec!["intensity"],
@@ -82,7 +88,11 @@ impl Patch {
         let mut occupied = BTreeSet::new();
         let mut mapped = Map::new();
         for (&id, f) in &self.fixtures {
-            let end = f.address as usize + f.slots()?.len();
+            let footprint = f.slots()?.len();
+            if id != 0 && f.unassigned() && footprint <= 512 {
+                continue;
+            }
+            let end = f.address as usize + footprint;
             let u = self.output(f.universe);
             if id == 0
                 || !(1..=63999).contains(&f.universe)
@@ -131,7 +141,9 @@ impl Patch {
             if size > 512 || f.address > 512 {
                 return Err("Address out of range".into());
             }
-            f.address += size as u16;
+            if !f.unassigned() {
+                f.address += size as u16;
+            }
         }
         next.validate()?;
         *self = next;
