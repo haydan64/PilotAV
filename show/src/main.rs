@@ -1,3 +1,4 @@
+mod network;
 mod storage;
 use axum::{
     Json, Router,
@@ -6,13 +7,14 @@ use axum::{
     response::Html,
     routing::{get, post},
 };
+use network::{Destination, Network};
 use pilotav_lighting::{automation::*, output::*, *};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     env, fs,
-    net::{Ipv4Addr, UdpSocket},
+    net::UdpSocket,
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
@@ -92,9 +94,7 @@ struct App {
     directory: PathBuf,
     backup: PathBuf,
     files: Mutex<()>,
-    dest: Option<Ipv4Addr>,
-    art: bool,
-    priority: u8,
+    network: Network,
 }
 type Shared = Arc<App>;
 type Api = std::result::Result<Json<Value>, (StatusCode, String)>;
@@ -175,11 +175,18 @@ async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
     let playing: Vec<_> = d.show.timelines.iter().map(|t| t.playing).collect();
     let positions: Vec<_> = d.show.timelines.iter().map(|t| t.position).collect();
     let calls: Vec<_> = d.show.calls.iter().map(|c| (&c.sheet, c.number)).collect();
+    let targets: std::collections::BTreeMap<_, _> = frame
+        .dmx
+        .keys()
+        .map(|&u| (u, a.network.dest.address(u)))
+        .collect();
     let mut data = json!({
-        "user":user,"name":d.name,"rev":d.rev,"armed":d.armed,"status":d.status,
-        "frames":d.frames,"last":d.last,"generation":d.generation,"timing":d.timing,
-        "playing":playing,"positions":positions,"calls":calls,"destination":a.dest,
-        "protocol":if a.art{"Art-Net"}else{"sACN"},"priority":a.priority
+        "user":user, "name":d.name, "rev":d.rev, "armed":d.armed, "status":d.status,
+        "frames":d.frames, "last":d.last, "generation":d.generation, "timing":d.timing,
+        "playing":playing, "positions":positions, "calls":calls,
+        "destination":a.network.dest.label(), "interface":a.network.interface,
+        "subnet":a.network.subnet, "webBind":a.network.bind, "targets":targets,
+        "protocol":if a.network.art{"Art-Net"}else{"sACN"}, "priority":a.network.priority
     });
     // Serialize the large payloads outside the playback lock.
     drop(d);
@@ -430,9 +437,9 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     match &r.action {
         Arm { enable } => {
             if *enable
-                && (a.dest.is_none()
+                && (a.network.dest == Destination::Disabled
                     || d.show.patch.fixtures.is_empty()
-                    || (a.art
+                    || (a.network.art
                         && d.show
                             .patch
                             .fixtures
@@ -590,16 +597,20 @@ fn engine(a: Shared, socket: UdpSocket) {
         last = now;
         if d.armed {
             let frame = d.frame();
-            let addr = a.dest.unwrap();
+
             seq = seq.wrapping_add(1);
-            if a.art && seq == 0 {
+            if a.network.art && seq == 0 {
                 seq = 1
             }
             for (&u, slots) in &frame.dmx {
-                let sent = if a.art {
+                let Some(addr) = a.network.dest.address(u) else {
+                    d.armed = false;
+                    break;
+                };
+                let sent = if a.network.art {
                     socket.send_to(&artnet(u, seq, slots), (addr, 6454))
                 } else {
-                    socket.send_to(&sacn(cid, u, seq, a.priority, slots), (addr, 5568))
+                    socket.send_to(&sacn(cid, u, seq, a.network.priority, slots), (addr, 5568))
                 };
                 if let Err(e) = sent {
                     d.status = e.to_string();
@@ -652,14 +663,18 @@ async fn main() {
         assert!(pass.len() >= 12, "Use at least 12 characters");
         users.insert(user.into(), pass);
     }
-    let socket = UdpSocket::bind((
-        setting("INTERFACE", "0.0.0.0").parse::<Ipv4Addr>().unwrap(),
-        0,
-    ))
-    .unwrap();
-    socket.set_nonblocking(true).unwrap();
-    let priority = setting("PRIORITY", "100").parse().unwrap();
-    assert!(priority <= 200);
+    let mut network =
+        Network::load(&directory).unwrap_or_else(|e| panic!("Network configuration: {e}"));
+    let socket = network.socket().unwrap_or_else(|e| {
+        panic!(
+            "Cannot configure lighting interface {}: {e}",
+            network.interface
+        )
+    });
+    let listener = tokio::net::TcpListener::bind(&network.bind)
+        .await
+        .unwrap_or_else(|e| panic!("Cannot listen on {}: {e}", network.bind));
+    network.bind = listener.local_addr().unwrap().to_string();
     let a = Arc::new(App {
         files: Mutex::new(()),
         desk: Mutex::new(Desk {
@@ -680,17 +695,8 @@ async fn main() {
         users,
         directory,
         backup,
-        dest: env::var("PILOTAV_DEST").ok().map(|s| s.parse().unwrap()),
-        art: match setting("PROTOCOL", "sacn").as_str() {
-            "artnet" => true,
-            "sacn" => false,
-            _ => panic!("Unknown protocol"),
-        },
-        priority,
+        network,
     });
-    let listener = tokio::net::TcpListener::bind(setting("BIND", "127.0.0.1:8731"))
-        .await
-        .unwrap();
     println!(
         "PilotAV http://{} · sandbox",
         listener.local_addr().unwrap()

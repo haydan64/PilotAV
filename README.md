@@ -42,7 +42,7 @@ Duplicate copies fixture labels and profiles to consecutive unused channels at h
 
 ## Configuration
 
-Set environment variables before launching the executable.
+Select the web listener and lighting adapter independently in `network.json` inside the Show Engine data directory. See [network setup](docs/protocols.md) for a multicast example. Restart the engine after changes. Environment variables override individual file settings and can also be used without a file. Network settings stay local to the controller and are excluded from show archives.
 
 | Variable | Purpose and default |
 | --- | --- |
@@ -52,8 +52,9 @@ Set environment variables before launching the executable.
 | PILOTAV_DATA | Show directory, pilotav-data under the working directory |
 | PILOTAV_BACKUP | Previous manual saves, by default backup inside the data directory |
 | PILOTAV_START | Startup show name without extension, otherwise last saved or opened |
-| PILOTAV_DEST | Single destination IPv4 address, unset by default |
-| PILOTAV_INTERFACE | Local UDP bind address, 0.0.0.0 |
+| PILOTAV_DEST | Receiver IPv4 address, multicast (sACN only), or off (default) |
+| PILOTAV_INTERFACE | Local UDP source and multicast egress IPv4 address. Multicast requires an explicit address |
+| PILOTAV_SUBNET | Optional IPv4 CIDR guard for the lighting interface |
 | PILOTAV_PROTOCOL | sacn or artnet, default sacn |
 | PILOTAV_PRIORITY | sACN priority 0–200, default 100 |
 
@@ -72,7 +73,7 @@ node --test tools/keys.test.cjs
 python tools/smoke.py
 ```
 
-Use Python 3.11+ and modern Node for developer checks only. The smoke test starts disposable controllers, reserves localhost UDP ports 5568 and 6454, and checks sandbox silence, emission, permissions, stale edits, blind playback and archive restoration. Run with no other local listeners on those ports.
+Use Python 3.11+ and modern Node for developer checks only. The smoke test starts disposable controllers, reserves localhost UDP ports 5568 and 6454, and checks sandbox silence, unicast delivery, mapped sACN multicast delivery, permissions, stale edits, blind playback and archive restoration. Run with no other local listeners on those ports.
 
 Windows GNU was tested with Rust 1.90.0. Linux and macOS builds, sustained load, physical fixtures, hardware interoperability and network partitions remain unverified. See [architecture](docs/architecture.md), [format](docs/show-format.md), [licensing](docs/licensing.md) and [known gaps](docs/roadmap.md).
 

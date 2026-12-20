@@ -582,6 +582,8 @@ function draw(changed, frameChanged = true) {
       state.protocol +
       " / " +
       (state.destination || "No destination configured") +
+      " via " +
+      state.interface +
       " · " +
       state.status;
     $("packets").textContent = state.frames + " packets sent";
@@ -592,6 +594,7 @@ function draw(changed, frameChanged = true) {
         ([u, slots]) =>
           "<h2>Output universe " +
           u +
+          (state.targets[u] ? " · " + esc(state.targets[u]) : "") +
           '</h2><div class="universe">' +
           slots
             .map(
@@ -660,6 +663,9 @@ function renderStatus() {
         [
           ["Mode", state.armed ? "Live" : "Sandbox"],
           ["Output status", state.status],
+          ["Web listener", state.webBind],
+          ["Lighting interface", state.interface],
+          ["Lighting subnet", state.subnet || "Unrestricted"],
           ["Protocol", state.protocol],
           ["Destination", state.destination || "None"],
           ["sACN priority", state.protocol === "sACN" ? state.priority : "—"],
@@ -667,7 +673,13 @@ function renderStatus() {
         ],
       ) +
       statusTable(
-        ["Logical universe", "Mapped output", "Fixtures", "Nonzero slots"],
+        [
+          "Logical universe",
+          "Mapped output",
+          "Destination",
+          "Fixtures",
+          "Nonzero slots",
+        ],
         [...counts]
           .sort(([a], [b]) => a - b)
           .map(([u, count]) => {
@@ -675,6 +687,7 @@ function renderStatus() {
             return [
               u,
               dest,
+              state.targets[dest] || "—",
               count,
               state.dmx[dest].filter((v) => v > 0).length,
             ];
@@ -736,6 +749,8 @@ $("arm").onclick = async () => {
         state.destination +
         " via " +
         state.protocol +
+        " on " +
+        state.interface +
         " now?",
     )
   )

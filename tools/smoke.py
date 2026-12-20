@@ -11,15 +11,25 @@ from urllib.error import HTTPError
 import zipfile
 
 
-def run(protocol, port):
+def run(protocol, port, multicast=False):
     with tempfile.TemporaryDirectory() as folder, socket.socket(type=socket.SOCK_DGRAM) as udp:
-        udp.bind(("127.0.0.1", port))
+        if multicast:
+            udp.bind(("0.0.0.0", port))
+            group = socket.inet_aton("239.255.1.44") + socket.inet_aton("127.0.0.1")
+            udp.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group)
+        else:
+            udp.bind(("127.0.0.1", port))
         udp.settimeout(.15)
         exe = Path("target/debug/pilotav-show" + (".exe" if os.name == "nt" else ""))
         env = {k: v for k, v in os.environ.items() if not k.startswith("PILOTAV_")}
         env.update(PILOTAV_DATA=folder, PILOTAV_BIND="127.0.0.1:0",
                    PILOTAV_OPERATOR="operator-test", PILOTAV_VIEWER="viewer-test-123",
                    PILOTAV_DEST="127.0.0.1", PILOTAV_PROTOCOL=protocol)
+        if multicast:
+            del env["PILOTAV_DEST"]
+            Path(folder, "network.json").write_text(json.dumps(dict(
+                interface="127.0.0.1", subnet="127.0.0.0/8", destination="multicast"
+            )), encoding="utf8")
         proc = subprocess.Popen([exe], env=env, stdout=subprocess.PIPE, text=True)
         try:
             url = proc.stdout.readline().split()[1]
@@ -67,7 +77,12 @@ def run(protocol, port):
             edit("track", index=0, target="Group 1")
             edit("clip", index=0, track=0, clip=dict(start=0, length=10, offset=0, keys={
                 "intensity": [dict(time=0, value=20, curve="Linear"), dict(time=10, value=100, curve="Hold")]}))
-            assert request("state")["dmx"]["1"][:24] == [191]*24
+            if multicast:
+                edit("map", logical=1, output=300)
+                state = request("state")
+                assert state["targets"] == {"300": "239.255.1.44"}
+                assert state["interface"] == "127.0.0.1" and state["destination"] == "multicast"
+            assert request("state")["dmx"]["300" if multicast else "1"][:24] == [191]*24
             try:
                 udp.recv(1024)
                 raise AssertionError("sandbox transmitted")
@@ -80,7 +95,10 @@ def run(protocol, port):
             edit("arm", enable=True)
             assert "show" in request("state", headers=headers)
             udp.settimeout(2)
-            packet = udp.recv(1024)
+            packet, source = udp.recvfrom(1024)
+            assert source[0] == "127.0.0.1"
+            if multicast:
+                assert int.from_bytes(packet[113:115], "big") == 300
             assert len(packet) == (638 if protocol == "sacn" else 530)
             assert packet[-512:-488] == bytes([191]*24)
             edit("editPatch", selection=[21], edit=dict(mode="label", label="Live"), status=400)
@@ -114,7 +132,7 @@ def run(protocol, port):
             assert request("state")["values"]["21"]["intensity"] == 99
             edit("logout")
             request("state", status=401)
-            print(protocol, "passed")
+            print(protocol, "multicast" if multicast else "unicast", "passed")
         finally:
             proc.terminate()
             proc.wait(timeout=5)
@@ -123,3 +141,4 @@ def run(protocol, port):
 if __name__ == "__main__":
     run("sacn", 5568)
     run("artnet", 6454)
+    run("sacn", 5568, multicast=True)
