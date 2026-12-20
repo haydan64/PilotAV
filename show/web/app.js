@@ -99,10 +99,36 @@ function updateSelectionLabels() {
     state.user !== "operator" ||
     !state.show.timelines.length;
 }
-function shareSelection(done) {
-  deskLink?.postMessage({ show: state.name, selection, done });
+let commandPrefix = "";
+function populateCommand(ids, local = false) {
+  const input = $("cmd");
+  const draft = sheetDraft(input.value, commandPrefix, ids);
+  commandPrefix = draft.prefix;
+  if (input.value !== draft.value) input.value = draft.value;
+  if (
+    local &&
+    commandPrefix &&
+    state.user === "operator" &&
+    !matchMedia("(pointer: coarse)").matches
+  ) {
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+}
+function clearGeneratedCommand() {
+  if (commandPrefix && $("cmd").value === commandPrefix) {
+    $("cmd").value = "";
+    commandPrefix = "";
+  }
+}
+$("cmd").oninput = () => {
+  if (!$("cmd").value.startsWith(commandPrefix)) commandPrefix = "";
+};
+function shareSelection(done, fromSheet = false) {
+  deskLink?.postMessage({ show: state.name, selection, done, fromSheet });
 }
 function pickedFixtures() {
+  if (commandPrefix) populateCommand(selection);
   magic.endSelection();
   shareSelection(false);
   draw(true);
@@ -120,7 +146,10 @@ if (deskLink)
     const next = data.selection.filter(
       (n) => Number.isInteger(n) && state.values[n],
     );
-    if (data.done) magic.endSelection();
+    if (data.done) {
+      magic.endSelection();
+      clearGeneratedCommand();
+    } else if (data.fromSheet || commandPrefix) populateCommand(next);
     if (selection.join(",") !== next.join(",")) {
       selection = next;
       updateSelectionLabels();
@@ -163,6 +192,7 @@ function connection(ok) {
   if (!ok) {
     for (const modal of all("dialog[open]")) modal.close("cancel");
     $("cmd").value = "";
+    commandPrefix = "";
     $("mode").textContent = "Offline";
   }
 }
@@ -180,6 +210,10 @@ async function sync(force = false) {
     if (!online || data.name !== state?.name) {
       selection =
         data.name === seed?.show && initialSelection ? initialSelection : [];
+      commandPrefix = "";
+      $("cmd").value = "";
+      if (initialSelection && seed?.sheet && data.name === seed.show)
+        populateCommand(selection.filter((n) => data.values[n]));
       initialSelection = null;
       resetClip();
     }
@@ -228,6 +262,7 @@ async function send(action, sheet = val("sheet") || "Main") {
       ].includes(action.op)
     ) {
       magic.endSelection();
+      clearGeneratedCommand();
       shareSelection(true);
     }
     tell(action.line || action.op + " · OK");
@@ -453,8 +488,12 @@ submit("record", (r) =>
 );
 const command = (line) => send({ op: "command", line });
 submit("console", async () => {
-  const line = val("cmd");
-  if (line && (await command(line))) $("cmd").value = "";
+  const draft = $("cmd").value,
+    line = sheetCommand(draft, commandPrefix);
+  if (line && (await command(line)) && $("cmd").value === draft) {
+    $("cmd").value = "";
+    commandPrefix = "";
+  }
 });
 all("[data-cmd]").forEach((b) => (b.onclick = () => command(b.dataset.cmd)));
 const color = (p, scale = (p.intensity ?? 100) / 100) =>

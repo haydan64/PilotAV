@@ -36,3 +36,20 @@ test("selection rectangle intersects fixture edges and skips other rows",()=>{
  const row=[{left:10,right:35,top:10,bottom:50},{left:50,right:75,top:10,bottom:50},{left:10,right:35,top:55,bottom:90}];
  assert.deepEqual(inBox({left:30,right:65,top:25,bottom:32},row),row.slice(0,2));
 });
+
+const {channelExpression,sheetDraft,sheetCommand}=require("../show/web/magic.js");
+test("channel expressions compact runs and preserve selection order",()=>{
+ assert.equal(channelExpression([71,72,73,80,82,81,86,87]),"71 Thru 73 + 80 + 82 + 81 + 86 + 87");
+ assert.equal(channelExpression([]),"");
+});
+test("sheet selection replaces only the generated prefix",()=>{
+ assert.deepEqual(sheetDraft("","",[71,72]),{value:"71 + 72 ",prefix:"71 + 72 "});
+ assert.equal(sheetDraft("71 At 50","71 ",[71,72,73]).value,"71 Thru 73 At 50");
+ assert.equal(sheetDraft("71 At 50","71 ",[]).value,"At 50");
+ assert.equal(sheetDraft("At 50","",[71]).value,"71 At 50");
+ assert.equal(sheetDraft("25 At 75","",[71]).value,"25 At 75");
+ assert.equal(sheetDraft("Record 4","",[71]).value,"Record 4");
+ assert.equal(sheetCommand("71 + 72 Record 5","71 + 72 "),"Record 5");
+ assert.equal(sheetCommand("71 + 72 At 25","71 + 72 "),"71 + 72 At 25");
+ assert.equal(sheetCommand("71 Release","71 "),"Release");
+});

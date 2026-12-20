@@ -56,8 +56,48 @@ function inBox(box, fixtures) {
       f.bottom >= box.top,
   );
 }
+// Compact ascending runs without changing the order in which fixtures were picked.
+function channelExpression(ids) {
+  const parts = [];
+  for (let start = 0; start < ids.length; ) {
+    let end = start;
+    while (end + 1 < ids.length && ids[end + 1] === ids[end] + 1) end++;
+    if (end - start >= 2) parts.push(ids[start] + " Thru " + ids[end]);
+    else parts.push(...ids.slice(start, end + 1));
+    start = end + 1;
+  }
+  return parts.join(" + ");
+}
+function sheetDraft(value, prefix, ids) {
+  // A hand-edited address or standalone command belongs to the operator.
+  const rest =
+    prefix && value.startsWith(prefix) ? value.slice(prefix.length) : value;
+  if (
+    rest.trim() &&
+    !/^(at|full|out|set|color|home)\b/i.test(rest.trimStart()) &&
+    !(prefix && value.startsWith(prefix))
+  )
+    return { value, prefix: "" };
+  const next = ids.length ? channelExpression(ids) + " " : "";
+  return { value: next + rest.trimStart(), prefix: next };
+}
+function sheetCommand(value, prefix) {
+  const tail =
+    prefix && value.startsWith(prefix) ? value.slice(prefix.length).trim() : "";
+  // These verbs use the desk selection implicitly or address a cue sheet.
+  return /^(record|update|release|clear|go|next)\b/i.test(tail)
+    ? tail
+    : value.trim();
+}
 if (typeof module !== "undefined")
-  module.exports = { sheetView, magicSelection, inBox };
+  module.exports = {
+    sheetView,
+    magicSelection,
+    inBox,
+    channelExpression,
+    sheetDraft,
+    sheetCommand,
+  };
 function createMagicSheets() {
   const el = (id) => $("ms" + id),
     board = el("Board"),
@@ -746,7 +786,8 @@ function createMagicSheets() {
     select([], false);
   };
   function windowDraw() {
-    shareSelection(false);
+    populateCommand(selection, true);
+    shareSelection(false, true);
     updateSelectionLabels();
     draw();
   }
