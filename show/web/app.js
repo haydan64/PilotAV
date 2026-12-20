@@ -160,28 +160,103 @@ $("logout").onclick = async () => {
     location.reload();
   }
 };
-$("file").onclick = () => {
+function listVersions(item) {
+  $("versions").hidden = !item?.versions?.length;
+  $("versionList").replaceChildren();
+  for (const id of item?.versions || []) {
+    $("versionList").append(
+      new Option(new Date(id).toLocaleString(), String(id)),
+    );
+  }
+}
+$("file").onclick = async () => {
   $("name").value = state.name;
+  $("libraryError").textContent = "";
+  $("library").textContent = "Loading…";
+  listVersions(null);
   $("files").showModal();
+  try {
+    const files = await api("files");
+    const shows = files.filter((f) => f.source === "show");
+    const update = () =>
+      listVersions(shows.find((f) => f.name === val("name")));
+    $("name").oninput = update;
+    update();
+    $("library").replaceChildren();
+    if (!files.length) $("library").textContent = "No saved shows yet";
+    for (const f of files) {
+      const row = document.createElement("button");
+      row.type = "button";
+      const label = document.createElement("strong");
+      label.textContent = f.name;
+      const kind = document.createElement("span");
+      kind.textContent = f.versions === null ? "Unreadable" : f.source;
+      const date = document.createElement("small");
+      date.textContent = new Date(f.modified).toLocaleString();
+      row.append(label, kind, date);
+      row.onclick = () => {
+        $("name").value = f.name;
+        update();
+        for (const b of $("library").children)
+          b.classList.toggle("on", b === row);
+        $("libraryError").textContent = "";
+        $(f.source === "show" ? "open" : f.source).focus();
+      };
+      $("library").append(row);
+    }
+  } catch (e) {
+    $("library").textContent = "";
+    $("libraryError").textContent = e.message;
+  }
 };
 $("cancel").onclick = () => $("files").close();
-for (const id of ["new", "open", "backup", "autosave", "save"])
+for (const id of [
+  "new",
+  "open",
+  "backup",
+  "autosave",
+  "save",
+  "restoreVersion",
+])
   $(id).onclick = async () => {
-    if (
-      !(await ask(
-        id === "save"
-          ? "Save current values and replace any file of this name?"
-          : "Replace current show and disarm output? Unsaved edits will be lost.",
-      ))
-    )
+    const name = val("name"),
+      rev = state.rev;
+    const version = id === "restoreVersion" ? num("versionList") : null;
+    if (!name) {
+      $("libraryError").textContent = "Enter a show name";
       return;
-    $("files").close();
-    await send({
-      op: ["backup", "autosave"].includes(id) ? "open" : id,
-      name: val("name"),
-      backup: id === "backup",
-      autosave: id === "autosave",
-    });
+    }
+    const actionName =
+      id === "restoreVersion"
+        ? "Open version from " + new Date(version).toLocaleString()
+        : id;
+    const question =
+      id === "save"
+        ? "Save the current look as " +
+          name +
+          " and replace any file of this name?"
+        : actionName +
+          " · " +
+          name +
+          "? This disarms output and replaces unsaved changes.";
+    if (!(await ask(question))) return;
+    if (
+      await send({
+        rev,
+        op: ["new", "save"].includes(id) ? id : "open",
+        name,
+        version,
+        backup: id === "backup",
+        autosave: id === "autosave",
+      })
+    ) {
+      $("files").close();
+      if (id !== "save") {
+        resetClip();
+        expanded.clear();
+        draw(true);
+      }
+    } else $("libraryError").textContent = $("feedback").textContent;
   };
 function submit(id, fn) {
   $(id).onsubmit = (e) => {
@@ -327,6 +402,7 @@ $("sheet").oninput = () => draw(true);
 function draw(changed, frameChanged = true) {
   const { show, values, owners, armed, user } = state;
   $("file").textContent = state.name + " ▾";
+  $("file").disabled = user !== "operator";
   $("mode").textContent = armed ? "● LIVE" : "◆ SANDBOX";
   $("mode").className = armed ? "live" : "";
   $("manage").disabled = armed || !selection.length || user !== "operator";

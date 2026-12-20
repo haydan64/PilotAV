@@ -24,6 +24,12 @@ Open [the console](http://127.0.0.1:8731). Choose operator and enter the random 
 
 The arrow in the header opens the current workspace in another tab. The operator and optional viewer share authoritative state. Editing requires an active connection and matching show revision. Avoid editing the same object in multiple tabs.
 
+## Restoring an earlier version
+
+Click the show name to browse primary files, backups and autosaves. Selecting a row fills the name and focuses the corresponding open button. Use Saved version and Open version for earlier manual saves. Confirming an open replaces the current in-memory show and disarms output. To keep the latest file intact, save the restored version under a new name. The engine rejects manual saves over unreadable files.
+
+History travels with the archive and keeps up to ten earlier manual saves within a 128 MiB history budget. The first save under a new name starts a new history. Separate backup and autosave files remain available even if the primary archive becomes unreadable.
+
 ## Inspecting playback
 
 Open Status in a second tab. Show Engine reports actual cycle intervals, including the longest interval since startup and a count of gaps of at least 50 ms. Automation priority lists timelines in track evaluation priority order, manual control and active cue sheets (newest first). Enter a channel to see which source controls each parameter. Lighting outputs lists logical and mapped universes with fixture counts and nonzero slots. Packet counts describe local sends only.

@@ -132,6 +132,34 @@ async fn login(State(a): State<Shared>, Json(v): Json<Value>) -> Api {
     sessions.insert(k.clone(), (name.into(), Instant::now()));
     Ok(Json(json!({"token":k})))
 }
+async fn files(State(a): State<Shared>, h: HeaderMap) -> Api {
+    if authorize(&a, &h)? != "operator" {
+        return Err((StatusCode::FORBIDDEN, "Operators only".into()));
+    }
+    tokio::task::spawn_blocking(move || {
+        let _lock = a.files.lock().unwrap();
+        let mut library = vec![];
+        for (source, dir) in [
+            ("show", a.directory.clone()),
+            ("autosave", a.directory.join("autosave")),
+            ("backup", a.backup.clone()),
+        ] {
+            for (name, modified) in storage::list(&dir).map_err(bad)? {
+                let versions = if source == "show" {
+                    storage::versions(&storage::path(&dir, &name).map_err(bad)?).ok()
+                } else {
+                    Some(vec![])
+                };
+                library.push(
+                    json!({"name":name,"source":source,"modified":modified,"versions":versions}),
+                );
+            }
+        }
+        Ok(Json(json!(library)))
+    })
+    .await
+    .unwrap()
+}
 async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
     let user = authorize(&a, &h)?;
     let known = |name: &str| {
@@ -250,6 +278,7 @@ enum Action {
         backup: bool,
         #[serde(default)]
         autosave: bool,
+        version: Option<u64>,
     },
     New {
         name: String,
@@ -419,7 +448,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             let p = storage::path(&a.directory, name).map_err(bad)?;
             let show = d.show.clone();
             drop(d);
-            storage::write(&p, &a.backup, &storage::snapshot(show)).map_err(bad)?;
+            storage::write(&p, &a.backup, &storage::snapshot(show), true).map_err(bad)?;
             d = a.desk.lock().unwrap();
             d.name = name.clone();
             remember = true;
@@ -428,6 +457,19 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             storage::path(&a.directory, name).map_err(bad)?;
             drop(d);
             let s = match r.action {
+                Open {
+                    version: Some(id),
+                    backup: false,
+                    autosave: false,
+                    ..
+                } => storage::read_version(
+                    &storage::path(&a.directory, name).map_err(bad)?,
+                    Some(id),
+                )
+                .map_err(bad)?,
+                Open {
+                    version: Some(_), ..
+                } => return Err(bad("Select a primary show for version history".into())),
                 Open { autosave: true, .. } => {
                     storage::read(&storage::path(&a.directory.join("autosave"), name).map_err(bad)?)
                         .map_err(bad)?
@@ -452,6 +494,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 Open {
                     backup: false,
                     autosave: false,
+                    version: None,
                     ..
                 }
             );
@@ -674,6 +717,7 @@ async fn main() {
                         &storage::path(&dir, &name)?,
                         &dir.join("previous"),
                         &storage::snapshot(show),
+                        false,
                     )
                 })
             {
@@ -715,6 +759,7 @@ async fn main() {
         )
         .route("/login", post(login))
         .route("/state", get(state))
+        .route("/files", get(files))
         .route("/action", post(action))
         .with_state(a);
     axum::serve(listener, app).await.unwrap();

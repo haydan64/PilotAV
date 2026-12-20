@@ -498,3 +498,52 @@ dialog::backdrop {
 #Status table + table {
   margin-top: 20px;
 }
+
+#files {
+  width: min(650px, 96vw);
+}
+#library {
+  max-height: 35vh;
+  margin-bottom: 14px;
+}
+#library button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 90px 170px;
+  align-items: center;
+  text-align: left;
+  width: 100%;
+}
+#library strong {
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#library span {
+  color: var(--accent);
+  text-transform: capitalize;
+}
+#library button.on {
+  background: #273137;
+  border-color: var(--accent);
+}
+#versions {
+  align-items: flex-end;
+  margin-bottom: 14px;
+}
+#files .row {
+  flex-wrap: wrap;
+}
+#files .row button {
+  min-width: max-content;
+}
+#libraryError {
+  display: block;
+  margin-bottom: 8px;
+}
+@media (max-width: 540px) {
+  #library button {
+    grid-template-columns: minmax(0, 1fr) 90px;
+  }
+  #library small {
+    display: none;
+  }
+}

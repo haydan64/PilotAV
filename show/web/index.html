@@ -450,6 +450,12 @@
     </dialog>
     <dialog id="files">
       <h2>Show files</h2>
+      <div id="library" class="scroll"></div>
+      <div id="versions" class="row" hidden>
+        <label>Saved version<select id="versionList"></select></label>
+        <button id="restoreVersion">Open version</button>
+      </div>
+      <output id="libraryError" class="err"></output>
       <label>Show name<input id="name" /></label>
       <div class="row">
         <button id="new">New</button><button id="open">Open</button

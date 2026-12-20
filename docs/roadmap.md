@@ -11,7 +11,7 @@ The [full specification](requirements.md) defines scope. See README for verified
 
 - Lighting is the working vertical slice. Profile imports, arbitrary home and range definitions, multi-part fixture editing, RDM and physical USB interfaces are pending. The Mover slot order is illustrative and must match the actual fixture personality before use.
 - Cue numbers are unsigned integers. Blind editing covers recorded cue parameters. Editing active timeline clips can affect live output. Pause or disarm first. Clip undo is limited to 40 timeline edits. There is no full key selection canvas, brush preview, distributed chase, external timecode or independent blind timeline buffer.
-- Recovery retains one previous manual save and rotating autosave files. Full history, cross-show export and reference remapping are pending.
+- Manual save history is bounded. Cross-show export and reference remapping are pending.
 - HTTP polling uses revision and frame numbers to skip unchanged payloads. Rendering and edits use a shared lock. The 25 ms target period is best effort. Large rigs, multiple writers and disk pressure require profiling and stress testing. There is no hard real-time guarantee.
 - Operator and viewer accounts are shared roles. Kiosk access, per-person audit trails, hardened login throttling and remote endpoint telemetry and persistent logs remain pending.
 - Playback, Capture, Witness, media distribution, routing, display management, OSC/MIDI, magic boards/pages, redundancy, update services and cloud integrations are unimplemented. The color strip and DMX monitor are basic rehearsal aids. There is no 3D venue renderer.

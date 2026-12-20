@@ -42,6 +42,7 @@ def run(protocol, port):
 
             request("state", status=401)
             key = request("login", dict(user="viewer", password="viewer-test-123"))["token"]
+            request("files", status=403)
             edit("arm", status=403, enable=True)
             key = request("login", dict(user="operator", password="operator-test"))["token"]
             edit("patch", first=21, count=8, fixture=dict(label="Front", profile="RGB", universe=1, address=1))
@@ -101,6 +102,16 @@ def run(protocol, port):
             assert s["playing"] == [False] and not s["armed"]
             assert s["show"]["timelines"][0]["position"] > 0
             assert 20 < s["values"]["21"]["intensity"] < 75
+            edit("command", line="21 At 99")
+            edit("save", name="First")
+            files = request("files")
+            version = next(f for f in files if f["source"] == "show")["versions"][0]
+            assert any(f["source"] == "backup" for f in files)
+            edit("open", name="First", backup=False, version=version)
+            restored = request("state")
+            assert restored["values"] == s["values"] and not restored["armed"]
+            edit("open", name="First", backup=False)
+            assert request("state")["values"]["21"]["intensity"] == 99
             edit("logout")
             request("state", status=401)
             print(protocol, "passed")
