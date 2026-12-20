@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap as Map, BTreeSet};
 pub mod output;
+pub mod patch_edit;
 pub type Result<T> = std::result::Result<T, String>;
 pub type Values = Map<String, f64>;
 pub type Look = Map<u32, Values>;
@@ -43,7 +44,7 @@ impl Fixture {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
                 || !seen.insert(p)
                 || p.strip_suffix(".fine")
-                    .is_some_and(|base| i == 0 || slots[i - 1] != base)
+                    .is_some_and(|base| i == 0 || base.ends_with(".fine") || slots[i - 1] != base)
             {
                 return Err(
                     "Invalid profile. Use unique lowercase parameter names and adjacent fine slots"

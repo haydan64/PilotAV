@@ -161,3 +161,50 @@ fn nested_relative_time_and_cycles() {
     });
     assert!(s.validate().is_err());
 }
+
+#[test]
+fn patch_transactions_preserve_programming() {
+    use patch_edit::PatchEdit::*;
+    let mut s = rig();
+    s.command("21 At 60", &[], "A").unwrap();
+    s.command("Record 1", &[21], "A").unwrap();
+    let move_to = |address, wrap| Repatch {
+        universe: 1,
+        address,
+        wrap,
+    };
+    assert!(s.edit_patch(&[21, 22], &move_to(7, false)).is_err());
+    assert!(s.edit_patch(&[21, 22], &move_to(510, false)).is_err());
+    assert_eq!(s.patch.fixtures[&21].address, 1);
+    s.edit_patch(&[22, 21], &move_to(510, true)).unwrap();
+    assert_eq!(s.patch.fixtures[&22].address, 510);
+    assert_eq!(s.patch.fixtures[&21].universe, 2);
+    assert_eq!(s.patch.render(&s.evaluate().0)[&2][0], 153);
+    assert_eq!(
+        s.edit_patch(
+            &[21, 22],
+            &Duplicate {
+                universe: 3,
+                address: 1,
+                first: 90,
+                wrap: false
+            }
+        )
+        .unwrap(),
+        vec![90, 91]
+    );
+    assert_eq!(s.evaluate().0[&90]["intensity"], 0.);
+    assert_eq!(s.sheets["A"][&1].look.len(), 1);
+    assert!(s.edit_patch(&[90, 21], &Remove).is_err());
+    assert!(s.patch.fixtures.contains_key(&90));
+    s.patch.groups.insert(2, vec![91]);
+    assert!(s.edit_patch(&[91], &Remove).is_err());
+    s.edit_patch(&[90], &Remove).unwrap();
+    assert!(!s.base.contains_key(&90));
+}
+#[test]
+fn reject_chained_fine_attributes() {
+    let mut s = rig();
+    s.patch.fixtures.get_mut(&21).unwrap().profile = "pan,pan.fine,pan.fine.fine".into();
+    assert!(s.patch.validate().is_err());
+}

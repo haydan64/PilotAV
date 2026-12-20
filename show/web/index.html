@@ -49,8 +49,9 @@
               id="filter"
               placeholder="Search patch or group 1"
             /><label><input type="checkbox" id="lit" /> On only</label
-            ><button id="all">Select visible</button><span class="space"></span
-            ><small id="total"></small>
+            ><button id="all">Select visible</button>
+            <button id="manage" disabled>Edit selection</button
+            ><span class="space"></span><small id="total"></small>
           </div>
           <div class="split">
             <div class="scroll">
@@ -368,6 +369,59 @@
         <output id="feedback"></output><small id="last"></small>
       </footer>
     </main>
+    <dialog id="patchDialog">
+      <form id="editPatch">
+        <h2>Selected fixtures</h2>
+        <output id="editIds"></output>
+        <label
+          >Operation
+          <select id="operation">
+            <option value="repatch">Repatch in selection order</option>
+            <option value="duplicate">Duplicate at home values</option>
+            <option value="label">Relabel</option>
+            <option value="remove">Remove unused fixtures</option>
+          </select>
+        </label>
+        <label id="copyFirst"
+          >First new channel
+          <input
+            id="newChannel"
+            type="number"
+            min="1"
+            max="4294967295"
+            required
+          />
+        </label>
+        <div class="pair" id="moveFields">
+          <label
+            >Destination universe
+            <input
+              id="newUniverse"
+              type="number"
+              min="1"
+              max="63999"
+              required
+            />
+          </label>
+          <label
+            >Starting address
+            <input id="newAddress" type="number" min="1" max="512" required />
+          </label>
+        </div>
+        <label id="allowWrap"
+          ><input type="checkbox" id="wrap" /> Continue in next universe</label
+        >
+        <label id="editLabel">New label<input id="newLabel" /></label>
+        <small id="removeWarning"
+          >Removal also clears timeline undo and redo history.</small
+        >
+        <output id="patchError" class="err"></output>
+        <div class="row">
+          <button class="primary" id="applyPatch">Apply</button>
+          <button type="button" id="cancelPatch">Cancel</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="files">
       <h2>Show files</h2>
       <label>Show name<input id="name" /></label>

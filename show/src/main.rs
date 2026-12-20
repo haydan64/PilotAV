@@ -112,6 +112,9 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Action {
+    EditPatch {
+        edit: patch_edit::PatchEdit,
+    },
     Patch {
         first: u32,
         count: u16,
@@ -195,6 +198,7 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
         return Err("Selection changed".into());
     }
     match &r.action {
+        EditPatch { edit } => return s.edit_patch(ids, edit),
         Patch {
             first,
             count,
@@ -411,7 +415,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             }
         }
         _ => {
-            if d.armed && matches!(r.action, Map { .. } | Patch { .. }) {
+            if d.armed && matches!(r.action, Map { .. } | Patch { .. } | EditPatch { .. }) {
                 return Err(bad("Disarm before changing patch".into()));
             }
             let mut next = d.show.clone();
@@ -426,6 +430,16 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                     d.undo.remove(0);
                 }
                 d.undo.push(old);
+                d.redo.clear();
+            }
+            if matches!(
+                r.action,
+                EditPatch {
+                    edit: patch_edit::PatchEdit::Remove
+                }
+            ) {
+                // Older track snapshots could silently target a reused channel.
+                d.undo.clear();
                 d.redo.clear();
             }
             d.show = next;

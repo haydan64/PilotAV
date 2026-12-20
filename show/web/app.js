@@ -77,6 +77,7 @@ function connection(ok) {
   for (const el of [$("desk"), $("blind"), $("files"), $("console"), $("file")])
     el.inert = !ok;
   if (!ok) {
+    for (const modal of all("dialog[open]")) modal.close("cancel");
     $("cmd").value = "";
     $("mode").textContent = "Offline";
   }
@@ -201,6 +202,54 @@ submit("patch", async (p) => {
           p.profile.split(",").length);
   }
 });
+function patchFields() {
+  const op = val("operation");
+  const place = op === "repatch" || op === "duplicate";
+  $("moveFields").hidden = $("allowWrap").hidden = !place;
+  $("newUniverse").disabled = $("newAddress").disabled = !place;
+  $("copyFirst").hidden = $("newChannel").disabled = op !== "duplicate";
+  $("editLabel").hidden = op !== "label";
+  $("removeWarning").hidden = op !== "remove";
+  $("applyPatch").textContent = op === "remove" ? "Remove fixtures" : "Apply";
+  $("patchError").textContent = "";
+}
+$("operation").onchange = patchFields;
+$("cancelPatch").onclick = () => $("patchDialog").close();
+$("manage").onclick = () => {
+  const fixtures = state.show.patch.fixtures;
+  const source = fixtures[selection[0]];
+  if (!source) return;
+  const rev = state.rev;
+  $("editIds").textContent = selection.join(", ");
+  $("newLabel").value = source.label;
+  $("newUniverse").value = source.universe;
+  $("newAddress").value = source.address;
+  $("newChannel").value = Number(Object.keys(fixtures).at(-1)) + 1;
+  $("operation").value = "repatch";
+  $("wrap").checked = false;
+  patchFields();
+  $("patchDialog").showModal();
+  submit("editPatch", async () => {
+    const mode = val("operation");
+    const edit = { mode };
+    if (mode === "label") edit.label = val("newLabel");
+    if (mode === "duplicate") edit.first = num("newChannel");
+    if (mode === "repatch" || mode === "duplicate") {
+      edit.universe = num("newUniverse");
+      edit.address = num("newAddress");
+      edit.wrap = $("wrap").checked;
+    }
+    if (
+      mode === "remove" &&
+      !(await ask(
+        "Remove the listed fixtures and clear timeline undo history?",
+      ))
+    )
+      return;
+    if (await send({ op: "editPatch", rev, edit })) $("patchDialog").close();
+    else $("patchError").textContent = $("feedback").textContent;
+  });
+};
 submit("group", (g) => send({ op: "group", id: +g.id, members: g.members }));
 submit("route", (r) =>
   send({ op: "map", logical: +r.logical, output: +r.output }),
@@ -270,6 +319,7 @@ function draw(changed) {
   $("file").textContent = state.name + " ▾";
   $("mode").textContent = armed ? "● LIVE" : "◆ SANDBOX";
   $("mode").className = armed ? "live" : "";
+  $("manage").disabled = armed || !selection.length || user !== "operator";
   $("selected").textContent = selection.length + " selected";
   $("last").textContent = user + " / " + state.last;
   if (changed) {
@@ -918,6 +968,7 @@ $("roll").onclick = (e) => {
 document.addEventListener("keydown", (e) => {
   if (
     !online ||
+    $("patchDialog").open ||
     $("blind").open ||
     $("question").open ||
     $("files").open ||

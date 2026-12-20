@@ -35,9 +35,9 @@ def run(protocol, port):
                 except HTTPError as e:
                     assert e.code == status, (e.code, e.read())
 
-            def edit(op, status=200, **fields):
+            def edit(op, status=200, selection=None, **fields):
                 rev = request("state")["rev"]
-                return request("action", dict(rev=rev, sheet="Main", selection=[],
+                return request("action", dict(rev=rev, sheet="Main", selection=selection or [],
                                               action=dict(op=op, **fields)), status)
 
             request("state", status=401)
@@ -56,6 +56,12 @@ def run(protocol, port):
             edit("command", line="Go 1")
             assert request("state")["values"]["21"]["intensity"] == 10
             edit("command", line="Group 1 At 75")
+            edit("editPatch", selection=[22, 21], edit=dict(mode="duplicate", first=40,
+                                                          universe=2, address=510, wrap=True))
+            patch = request("state")["show"]["patch"]["fixtures"]
+            assert patch["41"]["universe"] == 3 and patch["41"]["address"] == 1
+            edit("editPatch", selection=[41, 21], edit=dict(mode="remove"), status=400)
+            edit("editPatch", selection=[40, 41], edit=dict(mode="remove"))
             edit("timeline", name="Act")
             edit("track", index=0, target="Group 1")
             edit("clip", index=0, track=0, clip=dict(start=0, length=10, offset=0, keys={
@@ -71,6 +77,7 @@ def run(protocol, port):
             packet = udp.recv(1024)
             assert len(packet) == (638 if protocol == "sacn" else 530)
             assert packet[-512:-488] == bytes([191]*24)
+            edit("editPatch", selection=[21], edit=dict(mode="label", label="Live"), status=400)
             edit("arm", enable=False)
             edit("transport", index=0, mode="play")
             time.sleep(.15)

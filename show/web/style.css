@@ -468,3 +468,14 @@ dialog::backdrop {
     max-width: 95vw;
   }
 }
+#patchDialog {
+  width: min(420px, 95vw);
+}
+#editIds {
+  color: var(--accent);
+  max-height: 15vh;
+  overflow: auto;
+}
+#removeWarning {
+  color: var(--amber);
+}
