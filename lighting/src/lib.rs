@@ -1,0 +1,205 @@
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap as Map, BTreeSet};
+pub mod output;
+pub type Result<T> = std::result::Result<T, String>;
+pub type Values = Map<String, f64>;
+pub type Look = Map<u32, Values>;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Fixture {
+    pub label: String,
+    pub universe: u16,
+    pub address: u16,
+    pub profile: String,
+}
+impl Fixture {
+    pub fn slots(&self) -> Result<Vec<&str>> {
+        let slots = match self.profile.as_str() {
+            "Dimmer" => vec!["intensity"],
+            "RGB" => vec!["red", "green", "blue"],
+            "RGBW" => vec!["red", "green", "blue", "white"],
+            "IRGB" => vec!["intensity", "red", "green", "blue"],
+            "Mover" => vec![
+                "intensity",
+                "red",
+                "green",
+                "blue",
+                "pan",
+                "pan.fine",
+                "tilt",
+                "tilt.fine",
+                "zoom",
+                "focus",
+                "shutter",
+                "strobe",
+            ],
+            s => s.split(',').collect(),
+        };
+        let mut seen = BTreeSet::new();
+        for (i, p) in slots.iter().enumerate() {
+            if p.is_empty()
+                || !p
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
+                || !seen.insert(p)
+                || p.strip_suffix(".fine")
+                    .is_some_and(|base| i == 0 || slots[i - 1] != base)
+            {
+                return Err(
+                    "Invalid profile. Use unique lowercase parameter names and adjacent fine slots"
+                        .into(),
+                );
+            }
+        }
+        Ok(slots)
+    }
+    pub fn home(&self) -> Result<Values> {
+        let mut v = Values::from([("intensity".into(), 0.)]);
+        for p in self.slots()? {
+            if !p.ends_with(".fine") {
+                v.insert(
+                    p.into(),
+                    match p {
+                        "red" | "green" | "blue" => 100.,
+                        "pan" | "tilt" => 50.,
+                        _ => 0.,
+                    },
+                );
+            }
+        }
+        Ok(v)
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Patch {
+    pub fixtures: Map<u32, Fixture>,
+    pub groups: Map<u32, Vec<u32>>,
+    pub routes: Map<u16, u16>,
+}
+impl Patch {
+    pub fn validate(&self) -> Result<()> {
+        let mut occupied = BTreeSet::new();
+        let mut mapped = Map::new();
+        for (&id, f) in &self.fixtures {
+            let end = f.address as usize + f.slots()?.len();
+            let u = self.output(f.universe);
+            if id == 0
+                || !(1..=63999).contains(&f.universe)
+                || !(1..=63999).contains(&u)
+                || f.address == 0
+                || end > 513
+            {
+                return Err(format!("Channel {id} outside DMX range"));
+            }
+            if mapped
+                .insert(u, f.universe)
+                .is_some_and(|old| old != f.universe)
+            {
+                return Err("Output universe collision".into());
+            }
+            for slot in f.address as usize..end {
+                if !occupied.insert((u, slot)) {
+                    return Err(format!("Overlap on {u}/{slot}"));
+                }
+            }
+        }
+        for ids in self.groups.values() {
+            if ids.is_empty()
+                || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
+                || ids.iter().any(|id| !self.fixtures.contains_key(id))
+            {
+                return Err("Groups require unique patched channels".into());
+            }
+        }
+        Ok(())
+    }
+    pub fn output(&self, u: u16) -> u16 {
+        self.routes.get(&u).copied().unwrap_or(u)
+    }
+    pub fn add(&mut self, first: u32, count: u16, mut f: Fixture) -> Result<()> {
+        if !(1..=512).contains(&count) {
+            return Err("Count must be 1–512".into());
+        }
+        let size = f.slots()?.len();
+        let mut next = self.clone();
+        for i in 0..count {
+            let id = first.checked_add(i.into()).ok_or("Channel overflow")?;
+            if next.fixtures.insert(id, f.clone()).is_some() {
+                return Err(format!("Channel {id} already patched"));
+            }
+            if size > 512 || f.address > 512 {
+                return Err("Address out of range".into());
+            }
+            f.address += size as u16;
+        }
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+    pub fn select(&self, s: &str, current: &[u32]) -> Result<Vec<u32>> {
+        let lower = s
+            .to_lowercase()
+            .replace([',', '+'], " + ")
+            .replace('-', " - ");
+        let mut tokens = lower.split_whitespace().peekable();
+        let mut ids = if matches!(tokens.peek(), None | Some(&"+") | Some(&"-")) {
+            current.to_vec()
+        } else {
+            vec![]
+        };
+        let mut remove = false;
+        while let Some(t) = tokens.next() {
+            let members = match t {
+                "+" | "-" => {
+                    remove = t == "-";
+                    if tokens.peek().is_none() {
+                        return Err("Missing channel".into());
+                    }
+                    continue;
+                }
+                "all" => self.fixtures.keys().copied().collect(),
+                "group" => self
+                    .groups
+                    .get(&number(tokens.next())?)
+                    .ok_or("Unknown group")?
+                    .clone(),
+                _ => {
+                    let start = number(Some(t))?;
+                    let end = if tokens.next_if_eq(&"thru").is_some() {
+                        number(tokens.next())?
+                    } else {
+                        start
+                    };
+                    if end < start || u64::from(end - start) >= self.fixtures.len() as u64 {
+                        return Err("Invalid channel range".into());
+                    }
+                    (start..=end).collect()
+                }
+            };
+            for id in members {
+                if !self.fixtures.contains_key(&id) {
+                    return Err(format!("Unpatched channel {id}"));
+                }
+                if remove {
+                    ids.retain(|x| *x != id)
+                } else if !ids.contains(&id) {
+                    ids.push(id)
+                }
+            }
+        }
+        if ids.is_empty() {
+            return Err("Select patched channels".into());
+        }
+        Ok(ids)
+    }
+}
+fn number(s: Option<&str>) -> Result<u32> {
+    s.and_then(|s| s.parse().ok())
+        .ok_or("Expected channel or group number".into())
+}
+pub fn level(s: &str) -> Result<f64> {
+    s.parse()
+        .ok()
+        .filter(|n| (0.0..=100.).contains(n))
+        .ok_or("Expected 0–100 percent".into())
+}
