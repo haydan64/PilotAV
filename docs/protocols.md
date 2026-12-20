@@ -24,6 +24,14 @@ For sACN multicast the engine derives the destination from each mapped output un
 
 Use a unicast receiver address instead of multicast for point-to-point output. Set destination to off to disable arming. The [environment overrides](../README.md#configuration) take precedence. Restart after changing network settings. Check Status → Lighting outputs for the effective bind addresses and per-universe destinations.
 
+## Windows firewall
+
+With PilotAV running on a Private AV adapter, use PowerShell from the project root. Run `.\tools\windows-firewall.ps1` for a read-only check or add `-Apply -WhatIf` to preview the rule. If needed, run `.\tools\windows-firewall.ps1 -Apply` in elevated PowerShell. Use `-Remove` to undo the rule. For a custom data directory pass `-Config` with the path to network.json.
+
+The script scopes one inbound TCP allow rule to the running Show Engine executable, AV interface, web IP, port and directly attached IPv4 subnet. Reapply after changing these settings or the executable path. Other rules and policy can affect access. The script does not enable the firewall, change profiles, modify routing or open inbound lighting ports. An allow rule does not restrict access while the firewall is disabled. See [Microsoft's firewall rule guidance](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules).
+
+From another AV PC use `Test-NetConnection -ComputerName <web-IP> -Port <web-port>` to check the TCP path before troubleshooting login.
+
 ## Commissioning
 
 1. Start with PILOTAV_DEST set to off. Confirm sandbox and check the patch and raw slots. Custom profiles take ordered comma-separated lowercase names such as intensity,red,green,blue,pan,pan.fine. Fine bytes immediately follow the coarse slot. Test dimmers before multi-attribute fixtures.
