@@ -244,6 +244,10 @@ enum Action {
         logical: u16,
         output: u16,
     },
+    Parameter {
+        name: String,
+        value: f64,
+    },
     Command {
         line: String,
     },
@@ -279,6 +283,13 @@ enum Action {
     Markers {
         index: usize,
         markers: Vec<Marker>,
+    },
+    Brush {
+        index: usize,
+        track: usize,
+        clip: automation::Clip,
+        spread: f64,
+        reverse: bool,
     },
     ObsTrack {
         index: usize,
@@ -368,6 +379,20 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             }
             s.patch.routes.insert(*logical, *output);
         }
+        Parameter { name, value } => {
+            if !(0.0..=100.).contains(value) {
+                return Err("Use a percentage from 0 to 100".into());
+            }
+            let changes: Look = ids
+                .iter()
+                .filter(|id| s.base[id].contains_key(name))
+                .map(|id| (*id, Values::from([(name.clone(), *value)])))
+                .collect();
+            if changes.is_empty() {
+                return Err("Choose fixtures that support this parameter".into());
+            }
+            s.apply_manual(changes)?;
+        }
         Command { line } => return s.command(line, ids, &r.sheet),
         Record {
             number,
@@ -405,6 +430,55 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             }
             let t = s.timelines.remove(*index);
             s.timelines.insert(0, t);
+        }
+        Brush {
+            index,
+            track,
+            clip,
+            spread,
+            reverse,
+        } => {
+            let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
+            let tr = t.tracks.get_mut(*track).ok_or("Track missing")?;
+            if tr.target.starts_with('@')
+                || clip.length <= 0.
+                || clip.start < 0.
+                || clip.offset != 0.
+                || clip.keys.is_empty()
+                || !(0.0..=1000.).contains(spread)
+            {
+                return Err("Choose a valid lighting brush range".into());
+            }
+            let mut ids = s.patch.select(&tr.target, &[])?;
+            if *spread == 0. || ids.len() < 2 {
+                tr.paint(clip.clone());
+            } else {
+                // Staggered effects remain individually editable above the group lane.
+                let count = ids.len();
+                if count * clip.keys.values().map(Vec::len).sum::<usize>() > 32000 {
+                    return Err("Shorten the effect or reduce the fixture count".into());
+                }
+                if *reverse {
+                    ids.reverse()
+                }
+                let mut lanes = Vec::new();
+                for (i, id) in ids.into_iter().enumerate() {
+                    let mut part = clip.clone();
+                    part.offset = spread * ((count - i) % count) as f64 / count as f64;
+                    let target = id.to_string();
+                    if let Some(existing) =
+                        t.tracks[..*track].iter_mut().find(|tr| tr.target == target)
+                    {
+                        existing.paint(part);
+                    } else {
+                        lanes.push(automation::Track {
+                            target,
+                            clips: vec![part],
+                        })
+                    }
+                }
+                t.tracks.splice(*track..*track, lanes);
+            }
         }
         ObsTrack { index, track } => {
             let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
@@ -607,6 +681,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             if matches!(
                 r.action,
                 Track { .. }
+                    | Brush { .. }
                     | ObsTrack { .. }
                     | Clip { .. }
                     | Timeline { .. }
@@ -843,6 +918,15 @@ async fn main() {
         .route(
             "/",
             get(|| async { Html(include_str!("../web/index.html")) }),
+        )
+        .route(
+            "/brush.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/brush.js"),
+                )
+            }),
         )
         .route(
             "/keys.js",

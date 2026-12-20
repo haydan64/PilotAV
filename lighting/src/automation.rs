@@ -54,6 +54,54 @@ pub struct Track {
     pub clips: Vec<Clip>,
 }
 impl Track {
+    /// A brush replaces only its own parameters. Split at clip edges so the
+    /// original curves keep their source times even for trimmed clips.
+    pub fn paint(&mut self, brush: Clip) {
+        let mut cursor = brush.start;
+        let mut out = Vec::new();
+        for old in self.clips.drain(..) {
+            if old.end() <= brush.start || old.start >= brush.end() {
+                out.push(old);
+                continue;
+            }
+            let start = old.start.max(brush.start);
+            let end = old.end().min(brush.end());
+            if old.start < start {
+                out.push(old.slice(old.start, start))
+            }
+            if cursor < start {
+                out.push(brush.slice(cursor, start))
+            }
+            let mut piece = brush.slice(start, end);
+            let source = old.slice(start, end);
+            let offset = piece.offset.max(source.offset);
+            for keys in piece.keys.values_mut() {
+                for key in keys {
+                    key.time += offset - piece.offset
+                }
+            }
+            piece.offset = offset;
+            for (name, mut keys) in source.keys {
+                if piece.keys.contains_key(&name) {
+                    continue;
+                }
+                for key in &mut keys {
+                    key.time += offset - source.offset
+                }
+                piece.keys.insert(name, keys);
+            }
+            out.push(piece);
+            cursor = end;
+            if old.end() > end {
+                out.push(old.slice(end, old.end()))
+            }
+        }
+        if cursor < brush.end() {
+            out.push(brush.slice(cursor, brush.end()))
+        }
+        out.sort_by(|a, b| a.start.total_cmp(&b.start));
+        self.clips = out;
+    }
     pub fn overwrite(&mut self, c: Clip) {
         let mut out = vec![];
         for old in self.clips.drain(..) {

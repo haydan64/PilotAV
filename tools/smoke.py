@@ -88,6 +88,8 @@ def run(protocol, port, multicast=False):
             edit("command", line="21 Set red 100")
             edit("magic", layout=dict(name="Other", items=[]))
             edit("magic", index=1, layout=None)
+            edit("parameter", name="intensity", value=75, selection=[21, 22])
+            edit("parameter", name="tilt", value=45, selection=[21], status=400)
             edit("timeline", name="Act")
             assert request("state")["obs"]["timeline"] is None
             edit("obs", index=0, status=400)
@@ -109,6 +111,17 @@ def run(protocol, port, multicast=False):
             edit("track", index=0, target="Group 1")
             edit("clip", index=0, track=0, clip=dict(start=0, length=10, offset=0, keys={
                 "intensity": [dict(time=0, value=20, curve="Linear"), dict(time=10, value=100, curve="Hold")]}))
+            stroke = dict(start=1, length=2, offset=0, keys={
+                "red": [dict(time=0, value=0, curve="Linear"), dict(time=3, value=100, curve="Linear")]})
+            edit("brush", index=0, track=0, clip=stroke, spread=0, reverse=False)
+            clips = request("state")["show"]["timelines"][0]["tracks"][0]["clips"]
+            assert len(clips) == 3 and set(clips[1]["keys"]) == {"red", "intensity"}
+            edit("undo")
+            edit("brush", index=0, track=0, clip=stroke, spread=1, reverse=True)
+            stagger = request("state")["show"]["timelines"][0]["tracks"]
+            assert len(stagger) == 9 and stagger[0]["target"] == "28"
+            assert stagger[1]["clips"][0]["offset"] == .875
+            edit("undo")
             if multicast:
                 edit("map", logical=1, output=300)
                 state = request("state")

@@ -86,10 +86,109 @@ function popOut() {
   else popup.focus();
 }
 $("window").onclick = $("msPop").onclick = popOut;
+function parameterDrawer(open) {
+  $("parameterDrawer").hidden = !open;
+  for (const b of all("[data-drawer]")) {
+    b.setAttribute("aria-expanded", String(open));
+    b.textContent = open ? "Parameters ▾" : "Parameters ▴";
+  }
+  if (open) drawParameters();
+}
+all("[data-drawer]").forEach(
+  (b) => (b.onclick = () => parameterDrawer($("parameterDrawer").hidden)),
+);
+$("closeParams").onclick = () => parameterDrawer(false);
+function drawParameters() {
+  if ($("parameterDrawer").hidden) return;
+  const panel = $("paramSliders"),
+    params = new Map();
+  const priority = [
+    "intensity",
+    "red",
+    "green",
+    "blue",
+    "white",
+    "amber",
+    "uv",
+    "pan",
+    "tilt",
+    "zoom",
+    "focus",
+    "shutter",
+    "strobe",
+  ];
+  for (const id of selection) {
+    for (const [name, value] of Object.entries(state.values[id] || {})) {
+      if (name === "reserved") continue;
+      if (!params.has(name)) params.set(name, []);
+      params.get(name).push(value);
+    }
+  }
+  $("paramSummary").textContent = selection.length
+    ? "Ch " + selection.join(", ")
+    : "Select fixtures on a Magic Sheet or in Fixtures";
+  const names = [...params.keys()].sort(
+    (a, b) =>
+      (priority.indexOf(a) < 0 ? 100 : priority.indexOf(a)) -
+        (priority.indexOf(b) < 0 ? 100 : priority.indexOf(b)) ||
+      a.localeCompare(b),
+  );
+  const signature = JSON.stringify([state.name, state.user, selection, names]);
+  if (panel.dataset.signature !== signature) {
+    panel.dataset.signature = signature;
+    panel.replaceChildren(
+      ...names.map((name) => {
+        const item = document.createElement("div");
+        item.innerHTML =
+          '<div class="row"><strong></strong><small></small></div><div class="row"><input type="range" min="0" max="100" step="0.1"><input type="number" min="0" max="100" step="any">%</div>';
+        const [slider, number] = item.querySelectorAll("input");
+        const label =
+          name === "uv" ? "UV" : name[0].toUpperCase() + name.slice(1);
+        item.querySelector("strong").textContent = label;
+        item.querySelector("small").textContent =
+          params.get(name).length + " / " + selection.length;
+        slider.setAttribute("aria-label", label + " slider");
+        number.setAttribute("aria-label", label + " percentage");
+        slider.disabled = number.disabled = state.user !== "operator";
+        slider.oninput = () => (number.value = slider.value);
+        number.oninput = () => {
+          if (number.value !== "") slider.value = number.value;
+        };
+        slider.onchange = number.onchange = async () => {
+          if (panel.dataset.signature !== signature || !item.isConnected)
+            return;
+          if (number.value === "" || !number.checkValidity()) {
+            number.reportValidity();
+            return;
+          }
+          await send({ op: "parameter", name, value: Number(number.value) });
+          if (item.isConnected) {
+            if (item.contains(document.activeElement))
+              document.activeElement.blur();
+            drawParameters();
+          }
+        };
+        return item;
+      }),
+    );
+  }
+  names.forEach((name, i) => {
+    const item = panel.children[i],
+      levels = params.get(name);
+    if (item.contains(document.activeElement)) return;
+    const [slider, number] = item.querySelectorAll("input"),
+      mixed = levels.some((v) => v !== levels[0]);
+    slider.value = levels.reduce((a, b) => a + b, 0) / levels.length;
+    number.value = mixed ? "" : +levels[0].toFixed(3);
+    number.placeholder = mixed ? "Mixed" : "";
+    item.classList.toggle("mixed", mixed);
+  });
+}
 function updateSelectionLabels() {
   const ids = selection.join(", "),
     summary = selection.length ? "Ch " + ids : "No fixtures selected";
   $("selected").textContent = selection.length + " selected";
+  drawParameters();
   $("selected").title = summary;
   $("cueSelection").textContent = summary;
   $("selectionTrack").textContent = "+ Selection (" + selection.length + ")";
@@ -187,7 +286,14 @@ async function api(path, body) {
 function connection(ok) {
   online = ok;
   $("offline").hidden = ok;
-  for (const el of [$("desk"), $("blind"), $("files"), $("console"), $("file")])
+  for (const el of [
+    $("parameterDrawer"),
+    $("desk"),
+    $("blind"),
+    $("files"),
+    $("console"),
+    $("file"),
+  ])
     el.inert = !ok;
   if (!ok) {
     for (const modal of all("dialog[open]")) modal.close("cancel");
@@ -251,11 +357,13 @@ async function send(action, sheet = val("sheet") || "Main") {
       [
         "command",
         "magicColor",
+        "parameter",
         "transport",
         "arm",
         "record",
         "track",
         "clip",
+        "brush",
         "editPatch",
         "open",
         "new",
@@ -652,7 +760,7 @@ function draw(changed, frameChanged = true) {
             '"></label>',
         )
         .join("");
-      all("[data-param]").forEach(
+      all("#params [data-param]").forEach(
         (x) =>
           (x.onchange = () =>
             command("Set " + x.dataset.param + " " + x.value)),
@@ -1274,7 +1382,11 @@ function renderTimeline(changed) {
       html += "</div>";
       if (expanded.has(i))
         for (const k of new Set(tr.clips.flatMap((c) => Object.keys(c.keys)))) {
-          html += lane(esc(k), "sub", 'data-tr="' + i + '"');
+          html += lane(
+            esc(k),
+            "sub",
+            'data-tr="' + i + '" data-param="' + esc(k) + '"',
+          );
           tr.clips.forEach((c, j) => {
             const keys = c.keys[k];
             if (!keys) return;
@@ -1528,6 +1640,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 const magic = createMagicSheets();
+installBrushes();
 resetClip();
 sync();
 setInterval(() => {

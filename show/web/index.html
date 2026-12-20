@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>PilotAV · Show Engine</title>
     <link rel="stylesheet" href="/style.css" />
+    <script defer src="/brush.js"></script>
     <script defer src="/keys.js"></script>
     <script defer src="/magic.js"></script>
     <script defer src="/app.js"></script>
@@ -333,6 +334,12 @@
             ></datalist
             ><button class="primary" data-cmd="Next Cue">GO ▸</button
             ><button data-cmd="Release Cue">Release sheet</button
+            ><button
+              data-drawer
+              aria-controls="parameterDrawer"
+              aria-expanded="false"
+            >
+              Parameters ▴</button
             ><span id="active"></span>
           </div>
           <div class="split">
@@ -411,6 +418,10 @@
               + Selection</button
             ><button id="addObs">+ OBS track</button
             ><button id="marker">+ Cue marker</button
+            ><select id="brushTool" aria-label="Timeline tool">
+              <option value="select">Select</option>
+              <option value="key">Keyframe brush</option>
+              <option value="effect">Effect brush</option></select
             ><span class="space"></span>Zoom<input
               id="zoom"
               aria-label="Zoom"
@@ -426,6 +437,62 @@
               max="360"
               value="190"
             />
+          </div>
+          <div class="bar" id="brushBar" hidden>
+            <label>Preset<select id="brushPreset"></select></label>
+            <label
+              >Parameter<input
+                id="brushParam"
+                value="intensity"
+                list="brushParams"
+                maxlength="48"
+            /></label>
+            <datalist id="brushParams"></datalist>
+            <label
+              >Min %<input
+                id="brushMin"
+                type="number"
+                min="0"
+                max="100"
+                value="0"
+            /></label>
+            <label
+              >Max %<input
+                id="brushMax"
+                type="number"
+                min="0"
+                max="100"
+                value="100"
+            /></label>
+            <label class="effectSetting"
+              >Hz<input
+                id="brushHz"
+                type="number"
+                min=".01"
+                max="10"
+                step=".1"
+                value="1"
+            /></label>
+            <label class="effectSetting"
+              >Phase °<input id="brushPhase" type="number" value="0"
+            /></label>
+            <label class="effectSetting"
+              >Spread °<input
+                id="brushSpread"
+                type="number"
+                min="0"
+                max="360"
+                value="0"
+                title="Stagger fixtures on individual tracks in target order"
+            /></label>
+            <label class="effectSetting"
+              >Order<select id="brushOrder">
+                <option>Forward</option>
+                <option>Reverse</option>
+              </select></label
+            >
+            <small id="brushInfo">Drag across a lighting track</small>
+            <span class="space"></span><button id="brushDone">Done</button>
           </div>
           <div class="split">
             <div id="roll" class="scroll"></div>
@@ -560,7 +627,21 @@
           <div class="scroll" id="monitor"></div>
         </section>
       </div>
+      <div id="parameterDrawer" hidden>
+        <div class="row">
+          <strong>Fixture parameters</strong><small id="paramSummary"></small
+          ><span class="space"></span><button id="closeParams">Close ▾</button>
+        </div>
+        <div id="paramSliders"></div>
+      </div>
       <footer>
+        <button
+          data-drawer
+          aria-controls="parameterDrawer"
+          aria-expanded="false"
+        >
+          Parameters ▴
+        </button>
         <b id="selected">0 selected</b>
         <form id="console">
           <span>›</span

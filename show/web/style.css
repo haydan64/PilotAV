@@ -848,3 +848,90 @@ dialog::backdrop {
     max-width: 130px;
   }
 }
+
+#parameterDrawer {
+  padding: 8px 14px;
+  background: #181c20;
+  border-top: 1px solid var(--line);
+  max-height: 33vh;
+  overflow: auto;
+  flex-shrink: 0;
+}
+#paramSummary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent);
+}
+#paramSliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
+  gap: 10px 20px;
+}
+#paramSliders > div {
+  padding: 6px 0;
+  max-width: 540px;
+}
+#paramSliders small {
+  color: #acb9c5;
+}
+#paramSliders input[type="range"] {
+  flex: 1;
+  padding: 0;
+}
+#paramSliders input[type="number"] {
+  width: 80px;
+  height: 29px;
+}
+#paramSliders .mixed input[type="range"] {
+  opacity: 0.65;
+}
+[data-drawer][aria-expanded="true"] {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+#brushBar {
+  align-items: end;
+  background: #1a252b;
+}
+#brushBar label {
+  width: 78px;
+}
+#brushBar label:nth-child(-n + 2) {
+  width: 130px;
+}
+#brushBar label:has(select) {
+  width: 128px;
+}
+#brushBar input,
+#brushBar select {
+  padding: 3px 6px;
+}
+#brushInfo {
+  color: var(--accent);
+  align-self: center;
+}
+#roll.painting [data-tr] {
+  cursor: crosshair;
+  touch-action: none;
+}
+#roll.painting [data-clip],
+#roll.painting .sub svg {
+  pointer-events: none;
+}
+#brushPreview {
+  position: absolute;
+  z-index: 2;
+  top: 1px;
+  bottom: 1px;
+  pointer-events: none;
+  background: #25636ccd;
+  border: 1px solid #a2f6ef;
+}
+#brushPreview svg {
+  width: 100%;
+  height: 100%;
+  top: 0;
+  left: 0;
+  border: 0;
+}
