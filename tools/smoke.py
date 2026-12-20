@@ -75,7 +75,7 @@ def run(protocol, port, multicast=False):
             assert patch["41"]["universe"] == 3 and patch["41"]["address"] == 1
             edit("editPatch", selection=[41, 21], edit=dict(mode="remove"), status=400)
             edit("editPatch", selection=[40, 41], edit=dict(mode="remove"))
-            tile = dict(kind="fixture", id=21, label="", x=4.5, y=10, w=80, h=48, color="#123abc")
+            tile = dict(kind="fixture", id=21, label="", x=-12034.5, y=21000, w=80, h=48, color="#123abc")
             layout = dict(name="Rig", items=[tile, dict(tile, kind="colorPalette", id=1,
                                                        levels={"21": dict(red=12.5, blue=100)})])
             edit("magic", layout=layout)
@@ -143,7 +143,8 @@ def run(protocol, port, multicast=False):
             edit("open", name="First", backup=False)
             s = request("state")
             assert len(s["show"]["magic"]) == 1
-            assert s["show"]["magic"][0]["items"][0]["x"] == 4.5
+            assert s["show"]["magic"][0]["items"][0]["x"] == -12034.5
+            assert s["show"]["magic"][0]["items"][0]["y"] == 21000
             assert s["show"]["magic"][0]["items"][1]["levels"]["21"]["red"] == 12.5
             assert s["playing"] == [False] and not s["armed"]
             assert s["show"]["timelines"][0]["position"] > 0

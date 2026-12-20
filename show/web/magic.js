@@ -1,4 +1,46 @@
 "use strict";
+// Sheet coordinates are independent of the viewport and of legacy canvas dimensions.
+function sheetView(items, width, height, zoom) {
+  let left = Infinity,
+    right = -Infinity,
+    top = Infinity,
+    bottom = -Infinity;
+  for (const o of items) {
+    const a = (o.angle * Math.PI) / 180,
+      c = Math.abs(Math.cos(a)),
+      s = Math.abs(Math.sin(a));
+    const dx = (o.w * c + o.h * s) / 2,
+      dy = (o.h * c + o.w * s) / 2,
+      x = o.x + o.w / 2,
+      y = o.y + o.h / 2;
+    left = Math.min(left, x - dx);
+    right = Math.max(right, x + dx);
+    top = Math.min(top, y - dy);
+    bottom = Math.max(bottom, y + dy);
+  }
+  if (!items.length) {
+    left = top = 0;
+    right = 1136;
+    bottom = 640;
+  }
+  const available = Math.max(1, width - 32) / (right - left);
+  const scale =
+    Number(zoom) ||
+    Math.min(
+      2,
+      available,
+      zoom === "fit" ? Math.max(1, height - 32) / (bottom - top) : Infinity,
+    );
+  return {
+    scale,
+    x: (width - (right + left) * scale) / 2,
+    y:
+      zoom === "0" && (bottom - top) * scale > height - 32
+        ? 16 - top * scale
+        : (height - (top + bottom) * scale) / 2,
+  };
+}
+if (typeof module !== "undefined") module.exports = { sheetView };
 function createMagicSheets() {
   const el = (id) => $("ms" + id),
     board = el("Board"),
@@ -11,7 +53,10 @@ function createMagicSheets() {
     last = null,
     owner = null,
     dragging = null,
-    scale = 1;
+    scale = 1,
+    tx = 0,
+    ty = 0,
+    pan = null;
   const sheets = () => state.show.magic,
     sheet = () => sheets()[idx],
     operator = () => state.user === "operator";
@@ -62,6 +107,7 @@ function createMagicSheets() {
     reset();
     idx = i;
     edit = editing;
+    el("Zoom").value = "fit";
     viewport.scrollTo(0, 0);
     draw();
   }
@@ -215,11 +261,13 @@ function createMagicSheets() {
   const replace = (items, select = picked, rev = state.rev) =>
     update({ ...sheet(), items }, select, rev);
   function add(objects) {
-    const items = sheet().items.slice(),
-      width = Math.max(sheet().width || 1136, objects[0]?.w + 32 || 0);
+    const items = sheet().items.slice();
+    const startX = Math.round((16 - tx) / scale),
+      startY = Math.round((16 - ty) / scale);
+    const width = Math.max(128, (viewport.clientWidth - 32) / scale);
     for (const o of objects) {
-      let x = 16,
-        y = 16;
+      let x = startX,
+        y = startY;
       while (
         items.some(
           (a) =>
@@ -230,20 +278,24 @@ function createMagicSheets() {
         )
       ) {
         x += o.w + 8;
-        if (x + o.w > width) {
-          x = 16;
+        if (x + o.w > startX + width) {
+          x = startX;
           y += o.h + 8;
         }
-        if (y + o.h > 8192) return tell("No more room on this sheet", true);
       }
       items.push({ ...o, x, y });
     }
-    replace(items, items.length - 1).then(() =>
-      board.children[picked]?.scrollIntoView({
-        block: "nearest",
-        inline: "nearest",
-      }),
-    );
+    replace(items, items.length - 1).then(() => {
+      const o = sheet()?.items[picked];
+      if (
+        o &&
+        (el("Zoom").value === "custom" || el("Zoom").value === "0") &&
+        (o.y + o.h) * scale + ty > viewport.clientHeight
+      ) {
+        ty = viewport.clientHeight - 16 - (o.y + o.h) * scale;
+        transformView(true);
+      }
+    });
   }
   el("Batch").onclick = () => add(grid(selection));
   el("Add").onclick = () => {
@@ -437,33 +489,98 @@ function createMagicSheets() {
     b.disabled =
       !edit && (inactive || (!operator() && !["fixture", "group"].includes(k)));
   }
-  function fit() {
-    const s = sheet();
-    if (!s || !viewport.clientWidth) return;
-    const flow = s.responsive && !edit;
-    const w = Math.max(s.width || 1136, ...s.items.map((o) => o.x + o.w + 8)),
-      h = Math.max(s.height || 640, ...s.items.map((o) => o.y + o.h + 8));
-    scale = flow
-      ? 1
-      : +el("Zoom").value ||
-        Math.min(
-          1.5,
-          (viewport.clientWidth - 16) / w,
-          el("Zoom").value === "fit"
-            ? (viewport.clientHeight - 4) / h
-            : Infinity,
-        );
-    board.classList.toggle("flow", flow);
-    Object.assign(board.style, {
-      width: flow ? "100%" : w + "px",
-      height: flow ? "auto" : h + "px",
-      transform: "scale(" + scale + ")",
-    });
-    Object.assign(el("Bounds").style, {
-      width: flow ? "100%" : w * scale + "px",
-      height: flow ? "auto" : h * scale + "px",
-    });
+  function transformView(custom = false) {
+    if (custom) {
+      el("Zoom").value = "custom";
+      el("Zoom").querySelector('[value="custom"]').textContent =
+        Math.round(scale * 100) + "% · Free";
+    }
+    board.style.transform =
+      "translate(" + tx + "px," + ty + "px) scale(" + scale + ")";
+    const step = 16 * scale;
+    viewport.style.backgroundSize =
+      (step < 8 ? 16 : step) + "px " + (step < 8 ? 16 : step) + "px";
+    viewport.style.backgroundPosition = tx + "px " + ty + "px";
   }
+  function fit() {
+    const s = sheet(),
+      flow = s?.responsive && !edit;
+    viewport.classList.toggle("canvas", !!s && !flow);
+    viewport.classList.toggle("grid", !!s && edit);
+    board.classList.toggle("flow", !!flow);
+    if (!s || !viewport.clientWidth || !viewport.clientHeight) return;
+    if (flow) {
+      board.style.transform = "none";
+      return;
+    }
+    if (el("Zoom").value !== "custom") {
+      const v = sheetView(
+        s.items,
+        viewport.clientWidth,
+        viewport.clientHeight,
+        el("Zoom").value,
+      );
+      scale = v.scale;
+      tx = v.x;
+      ty = v.y;
+    }
+    transformView();
+  }
+  viewport.onpointerdown = (e) => {
+    if (
+      !viewport.classList.contains("canvas") ||
+      pan ||
+      dragging ||
+      e.button !== 0 ||
+      e.target.closest(".msItem")
+    )
+      return;
+    if (edit) {
+      picked = -1;
+      inspect();
+    }
+    viewport.setPointerCapture(e.pointerId);
+    pan = { id: e.pointerId, x: e.clientX, y: e.clientY, tx, ty };
+    viewport.classList.add("panning");
+  };
+  viewport.onpointermove = (e) => {
+    if (pan?.id !== e.pointerId) return;
+    tx = pan.tx + e.clientX - pan.x;
+    ty = pan.ty + e.clientY - pan.y;
+    transformView(true);
+  };
+  viewport.onlostpointercapture = (e) => {
+    if (pan?.id !== e.pointerId) return;
+    pan = null;
+    viewport.classList.remove("panning");
+  };
+  viewport.addEventListener(
+    "wheel",
+    (e) => {
+      if (
+        !viewport.classList.contains("canvas") ||
+        e.ctrlKey ||
+        e.metaKey ||
+        dragging ||
+        pan
+      )
+        return;
+      e.preventDefault();
+      const rect = viewport.getBoundingClientRect(),
+        x = e.clientX - rect.left,
+        y = e.clientY - rect.top;
+      const delta = e.deltaY * (e.deltaMode ? 16 : 1);
+      const next = Math.max(
+        Math.min(scale, 0.001),
+        Math.min(8, scale * Math.exp(-delta * 0.0015)),
+      );
+      tx = x - ((x - tx) * next) / scale;
+      ty = y - ((y - ty) * next) / scale;
+      scale = next;
+      transformView(true);
+    },
+    { passive: false },
+  );
   new ResizeObserver(fit).observe(viewport);
   el("Zoom").onchange = fit;
   function draw() {
@@ -506,7 +623,10 @@ function createMagicSheets() {
       }
       last = { show: state.show, idx, edit };
     }
-    if (!s) return;
+    if (!s) {
+      fit();
+      return;
+    }
     el("Zoom").disabled = s.responsive && !edit;
     el("Undo").disabled = !undo.length;
     el("Redo").disabled = !redo.length;
@@ -560,7 +680,7 @@ function createMagicSheets() {
     if (k === "disarm") send({ op: "arm", enable: false });
   };
   board.onpointerdown = (e) => {
-    if (!edit || e.button !== 0 || busy || dragging) return;
+    if (!edit || e.button !== 0 || busy || dragging || pan) return;
     const b = e.target.closest(".msItem");
     picked = b ? +b.dataset.i : -1;
     inspect();
@@ -590,20 +710,12 @@ function createMagicSheets() {
       s = Math.sin(angle);
     d.next = d.resize
       ? {
-          w: clamp(
-            o.w + Math.round(dx * c + dy * s),
-            32,
-            Math.floor(4096 - o.x),
-          ),
-          h: clamp(
-            o.h + Math.round(dy * c - dx * s),
-            24,
-            Math.floor(8192 - o.y),
-          ),
+          w: clamp(o.w + Math.round(dx * c + dy * s), 32, 65535),
+          h: clamp(o.h + Math.round(dy * c - dx * s), 24, 65535),
         }
       : {
-          x: clamp(o.x + dx, 0, 4096 - o.w),
-          y: clamp(o.y + dy, 0, 8192 - o.h),
+          x: o.x + dx,
+          y: o.y + dy,
         };
     geometry(d.b, { ...o, ...d.next });
   };

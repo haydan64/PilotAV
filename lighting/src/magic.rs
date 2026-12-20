@@ -114,16 +114,14 @@ pub fn validate(sheets: &[Sheet], patch: &Patch) -> Result<()> {
         {
             return Err("Choose a unique magic sheet name up to 128 bytes".into());
         }
-        if s.width > 4096 || s.height > 8192 || s.items.len() > 1024 {
+        if s.items.len() > 1024 {
             return Err("Maximum 1024 objects per magic sheet".into());
         }
         for i in &s.items {
             if i.w < 32
                 || i.h < 24
-                || i.x < 0.
-                || i.y < 0.
-                || i.x + f64::from(i.w) > 4096.
-                || i.y + f64::from(i.h) > 8192.
+                || !i.x.is_finite()
+                || !i.y.is_finite()
                 || i.label.len() > 256
                 || i.color.len() != 7
                 || !i.color.starts_with('#')

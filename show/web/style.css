@@ -560,20 +560,26 @@ dialog::backdrop {
 }
 
 #msViewport {
-  background: #090e15;
+  background: #101722;
   position: relative;
   overscroll-behavior: contain;
 }
-#msBounds {
-  margin: 0 auto;
+#msViewport.canvas {
   overflow: clip;
+  cursor: grab;
+  touch-action: none;
+}
+#msViewport.panning {
+  cursor: grabbing;
+}
+#msBounds {
+  min-height: 100%;
 }
 #msBoard {
   position: relative;
   transform-origin: 0 0;
-  background: #101722;
 }
-#msBoard.editing {
+#msViewport.grid {
   background-image: radial-gradient(#374353 1px, transparent 1px);
   background-size: 16px 16px;
 }
