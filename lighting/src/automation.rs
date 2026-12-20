@@ -198,13 +198,21 @@ impl Show {
                 return Err("Check timeline name, position and marker order".into());
             }
             for track in &t.tracks {
-                let ids = self.patch.select(&track.target, &[])?;
+                let nested = track.target.starts_with('@');
+                let ids = if nested {
+                    vec![]
+                } else {
+                    self.patch.select(&track.target, &[])?
+                };
                 let mut end = 0.;
                 for c in &track.clips {
                     if c.start < end || c.length <= 0. || !c.end().is_finite() || c.offset < 0. {
                         return Err("Invalid clip bounds or overlap".into());
                     }
                     end = c.end();
+                    if nested != c.keys.is_empty() {
+                        return Err("Nested clips use only timing. Lighting clips need keys".into());
+                    }
                     for (p, keys) in &c.keys {
                         if !ids.iter().any(|id| self.base[id].contains_key(p))
                             || keys.is_empty()
@@ -219,7 +227,69 @@ impl Show {
                 }
             }
         }
+        let mut costs = Map::new();
+        for t in &self.timelines {
+            self.nesting(t, &mut costs, 0)?;
+        }
         Ok(())
+    }
+    fn nesting<'a>(
+        &'a self,
+        t: &'a Timeline,
+        costs: &mut Map<&'a str, Option<(usize, usize)>>,
+        depth: usize,
+    ) -> Result<(usize, usize)> {
+        if depth > 32 {
+            return Err("Nesting too deep".into());
+        }
+        if let Some(cost) = costs.get(t.name.as_str()) {
+            return cost.ok_or("Recursive timeline".into());
+        }
+        costs.insert(&t.name, None);
+        let mut cost = 1;
+        let mut height = 1;
+        for tr in &t.tracks {
+            if let Some(name) = tr.target.strip_prefix('@') {
+                let child = self
+                    .timelines
+                    .iter()
+                    .find(|c| c.name == name)
+                    .ok_or("Unknown nested timeline")?;
+                let (count, h) = self.nesting(child, costs, depth + 1)?;
+                cost += count;
+                height = height.max(h + 1);
+                if cost > 4096 || height > 32 {
+                    return Err("Nested timeline exceeds evaluation limits".into());
+                }
+            }
+        }
+        costs.insert(&t.name, Some((cost, height)));
+        Ok((cost, height))
+    }
+    fn visit(&self, t: &Timeline, time: f64, depth: usize, apply: &mut impl FnMut(u32, &str, f64)) {
+        if depth >= 32 {
+            return;
+        }
+        for tr in t.tracks.iter().rev() {
+            let i = tr.clips.partition_point(|c| c.end() <= time);
+            let Some(c) = tr.clips.get(i).filter(|c| c.start <= time) else {
+                continue;
+            };
+            let local = time - c.start + c.offset;
+            if let Some(name) = tr.target.strip_prefix('@') {
+                if let Some(child) = self.timelines.iter().find(|child| child.name == name) {
+                    self.visit(child, local, depth + 1, apply)
+                }
+                continue;
+            }
+            for id in self.patch.select(&tr.target, &[]).unwrap_or_default() {
+                for (p, keys) in &c.keys {
+                    if let Some(value) = sample(keys, local) {
+                        apply(id, p, value)
+                    }
+                }
+            }
+        }
     }
     pub fn evaluate(&self) -> (Look, Owners) {
         let mut v = self.base.clone();
@@ -254,23 +324,15 @@ impl Show {
             }
         }
         for t in self.timelines.iter().rev().filter(|t| t.playing) {
-            for track in t.tracks.iter().rev() {
-                let i = track.clips.partition_point(|c| c.end() <= t.position);
-                let Some(c) = track.clips.get(i).filter(|c| c.start <= t.position) else {
-                    continue;
-                };
-                for id in self.patch.select(&track.target, &[]).unwrap_or_default() {
-                    for (p, keys) in &c.keys {
-                        if let Some(x) = v.get_mut(&id).and_then(|f| f.get_mut(p)) {
-                            *x = sample(keys, t.position - c.start + c.offset).unwrap();
-                            owners
-                                .entry(id)
-                                .or_default()
-                                .insert(p.clone(), t.name.clone());
-                        }
-                    }
+            self.visit(t, t.position, 0, &mut |id, p, value| {
+                if let Some(x) = v.get_mut(&id).and_then(|f| f.get_mut(p)) {
+                    *x = value;
+                    owners
+                        .entry(id)
+                        .or_default()
+                        .insert(p.into(), t.name.clone());
                 }
-            }
+            });
         }
         (v, owners)
     }
@@ -404,6 +466,13 @@ impl Show {
             _ => return self.patch.select(&lower, selection),
         };
         let ids = self.patch.select(&sel.join(" "), selection)?;
+        let mut controlled = BTreeSet::new();
+        for t in self.timelines.iter().filter(|t| t.playing) {
+            self.visit(t, t.position, 0, &mut |id, p, _| {
+                controlled.insert((id, p.to_string()));
+            });
+        }
+        let mut changes = Look::new();
         for &id in &ids {
             let params = match &values {
                 Some(v) => v.clone(),
@@ -413,20 +482,14 @@ impl Show {
                 if !self.base[&id].contains_key(p) {
                     return Err(format!("Channel {id} has no {p}"));
                 }
-                if self.timelines.iter().filter(|t| t.playing).any(|t| {
-                    t.tracks.iter().any(|tr| {
-                        tr.clips.iter().any(|c| {
-                            c.keys.contains_key(p) && c.start <= t.position && c.end() > t.position
-                        }) && self
-                            .patch
-                            .select(&tr.target, &[])
-                            .is_ok_and(|v| v.contains(&id))
-                    })
-                }) {
+                if controlled.contains(&(id, p.clone())) {
                     return Err("Pause timeline before editing".into());
                 }
             }
-            self.manual.entry(id).or_default().extend(params);
+            changes.insert(id, params);
+        }
+        for (id, values) in changes {
+            self.manual.entry(id).or_default().extend(values);
         }
         Ok(ids)
     }

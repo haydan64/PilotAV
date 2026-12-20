@@ -48,6 +48,14 @@ def run(protocol, port):
             request("action", dict(rev=1, action=dict(op="arm", enable=True)), 409)
             edit("group", id=1, members="21 Thru 28")
             edit("command", line="Group 1 At 75")
+            request("action", dict(rev=request("state")["rev"], sheet="Main", selection=[21],
+                                   action=dict(op="command", line="Record 1")))
+            edit("command", line="Go 1")
+            edit("blind", number=1, id=21, values=dict(intensity=10, red=100, green=100, blue=100))
+            assert request("state")["values"]["21"]["intensity"] == 75
+            edit("command", line="Go 1")
+            assert request("state")["values"]["21"]["intensity"] == 10
+            edit("command", line="Group 1 At 75")
             edit("timeline", name="Act")
             edit("track", index=0, target="Group 1")
             edit("clip", index=0, track=0, clip=dict(start=0, length=10, offset=0, keys={

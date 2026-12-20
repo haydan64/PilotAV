@@ -125,3 +125,39 @@ fn marker_pause_loop_next() {
     assert_eq!(t.position, 4.);
     assert!(!t.playing);
 }
+
+#[test]
+fn nested_relative_time_and_cycles() {
+    let mut s = rig();
+    let mut outer = clip(4., 5., 0.);
+    outer.keys.clear();
+    outer.offset = 1.;
+    s.timelines = vec![
+        Timeline {
+            name: "Main".into(),
+            playing: true,
+            position: 6.,
+            tracks: vec![Track {
+                target: "@Song".into(),
+                clips: vec![outer.clone()],
+            }],
+            ..Default::default()
+        },
+        Timeline {
+            name: "Song".into(),
+            tracks: vec![Track {
+                target: "21".into(),
+                clips: vec![clip(0., 10., 100.)],
+            }],
+            ..Default::default()
+        },
+    ];
+    s.validate().unwrap();
+    assert_eq!(s.evaluate().0[&21]["intensity"], 70.);
+    assert!(s.command("21 Out", &[], "A").is_err());
+    s.timelines[1].tracks.push(Track {
+        target: "@Main".into(),
+        clips: vec![outer],
+    });
+    assert!(s.validate().is_err());
+}

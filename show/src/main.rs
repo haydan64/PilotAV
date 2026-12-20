@@ -134,6 +134,11 @@ enum Action {
         delay: f64,
         fade: f64,
     },
+    Blind {
+        number: u32,
+        id: u32,
+        values: Values,
+    },
     Exclude {
         number: u32,
         id: u32,
@@ -174,6 +179,8 @@ enum Action {
     Open {
         name: String,
         backup: bool,
+        #[serde(default)]
+        autosave: bool,
     },
     New {
         name: String,
@@ -213,6 +220,18 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             delay,
             fade,
         } => s.record(&r.sheet, *number, ids, name.clone(), *delay, *fade)?,
+        Blind { number, id, values } => {
+            let cue = s
+                .sheets
+                .get_mut(&r.sheet)
+                .and_then(|v| v.get_mut(number))
+                .ok_or("Cue missing")?;
+            let params = cue.look.get_mut(id).ok_or("Fixture missing from cue")?;
+            if params.keys().ne(values.keys()) {
+                return Err("Check parameters".into());
+            }
+            *params = values.clone();
+        }
         Exclude { number, id } => {
             s.sheets
                 .get_mut(&r.sheet)
@@ -292,7 +311,7 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
 }
 fn apply(a: &App, r: Request, user: String) -> Api {
     use Action::*;
-    let _files = a.files.lock().unwrap();
+    let _files = (!matches!(r.action, Arm { enable: false })).then(|| a.files.lock().unwrap());
     let mut d = a.desk.lock().unwrap();
     if matches!(r.action, Arm { enable: false }) {
         d.armed = false
@@ -334,6 +353,10 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             storage::path(&a.directory, name).map_err(bad)?;
             drop(d);
             let s = match r.action {
+                Open { autosave: true, .. } => {
+                    storage::read(&storage::path(&a.directory.join("autosave"), name).map_err(bad)?)
+                        .map_err(bad)?
+                }
                 Open { backup, .. } => storage::read(
                     &storage::path(if backup { &a.backup } else { &a.directory }, name)
                         .map_err(bad)?,
@@ -349,7 +372,14 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             selection.clear();
             d.undo.clear();
             d.redo.clear();
-            remember = matches!(r.action, Open { backup: false, .. });
+            remember = matches!(
+                r.action,
+                Open {
+                    backup: false,
+                    autosave: false,
+                    ..
+                }
+            );
         }
         Undo | Redo => {
             if d.show.timelines.iter().any(|t| t.playing) {

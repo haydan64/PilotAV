@@ -35,7 +35,7 @@ async function api(path,body){
 }
 function connection(ok){
  online=ok;$('offline').hidden=ok;
- for(const el of [$('desk'),$('files'),$('console'),$('file')])el.inert=!ok;
+ for(const el of [$('desk'),$('blind'),$('files'),$('console'),$('file')])el.inert=!ok;
  if(!ok){$('cmd').value='';$('mode').textContent='Offline'}
 }
 async function sync(force=false){
@@ -68,9 +68,9 @@ $('login').onsubmit=async e=>{
 $('logout').onclick=async()=>{try{await api('action',{rev:state.rev,action:{op:'logout'}})}finally{delete sessionStorage.pilotav;location.reload()}};
 $('file').onclick=()=>{$('name').value=state.name;$('files').showModal()};
 $('cancel').onclick=()=>$('files').close();
-for(const id of ['new','open','backup','save'])$(id).onclick=async()=>{
+for(const id of ['new','open','backup','autosave','save'])$(id).onclick=async()=>{
  if(!await ask(id==='save'?'Save current values and replace any file of this name?':'Replace current show and disarm output? Unsaved edits will be lost.'))return;
- $('files').close();await send({op:id==='backup'?'open':id,name:val('name'),backup:id==='backup'});
+ $('files').close();await send({op:['backup','autosave'].includes(id)?'open':id,name:val('name'),backup:id==='backup',autosave:id==='autosave'});
 };
 function submit(id,fn){$(id).onsubmit=e=>{e.preventDefault();fn(Object.fromEntries(new FormData(e.target)))}}
 submit('patch',async p=>{
@@ -128,9 +128,15 @@ function draw(changed){
  }else if(view==='Cues'&&changed){
  const sheet=val('sheet')||'Main';
  $('active').textContent=state.calls.map(([s,n])=>s+' Q'+n).join(' · ');
- $('cues').innerHTML=Object.entries(show.sheets[sheet]||{}).map(([n,c])=>'<tr class="'+(state.calls.some(([s,i])=>s===sheet&&i==n)?'on':'')+'"><td>'+n+'</td><td>'+esc(c.name)+'</td><td>'+c.delay+'s</td><td>'+c.fade+'s</td><td>'+Object.entries(c.look).map(([id,p])=>'<button title="Exclude channel" data-exclude="'+n+' '+id+'">'+id+' · '+p.intensity.toFixed(0)+'%</button>').join('')+'</td><td><button data-go="'+n+'">GO</button></td></tr>').join('');
+ $('cues').innerHTML=Object.entries(show.sheets[sheet]||{}).map(([n,c])=>'<tr class="'+(state.calls.some(([s,i])=>s===sheet&&i==n)?'on':'')+'"><td>'+n+'</td><td>'+esc(c.name)+'</td><td>'+c.delay+'s</td><td>'+c.fade+'s</td><td>'+Object.entries(c.look).map(([id,p])=>'<button title="Edit recorded values in blind mode" data-exclude="'+n+' '+id+'">'+id+' · '+p.intensity.toFixed(0)+'%</button>').join('')+'</td><td><button data-go="'+n+'">GO</button></td></tr>').join('');
  all('[data-go]').forEach(b=>b.onclick=()=>command('Go '+b.dataset.go));
- all('[data-exclude]').forEach(b=>b.onclick=async()=>{const [number,id]=b.dataset.exclude.split(' ').map(Number);if(await ask('Exclude channel '+id+' from cue '+number+'?'))send({op:'exclude',number,id})});
+ all('[data-exclude]').forEach(b=>b.onclick=async()=>{const [number,id]=b.dataset.exclude.split(' ').map(Number);const rev=state.rev;
+ $('blindTitle').textContent='Blind · '+sheet+' Q'+number+' / Ch '+id;
+ $('blindParams').innerHTML=Object.entries(show.sheets[sheet][number].look[id]).map(([k,v])=>'<label>'+esc(k)+'<input type="number" name="'+esc(k)+'" step="any" min="0" max="100" required value="'+v+'"></label>').join('');
+ $('exitBlind').onclick=()=>$('blind').close();
+ $('exclude').onclick=()=>{$('blind').close();send({op:'exclude',number,id,rev})};
+ submit('blindEdit',data=>{$('blind').close();send({op:'blind',number,id,rev,values:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,+v]))})});
+ $('blind').showModal()});
  }else if(view==='Output'){
  $('net').textContent=state.protocol+' / '+(state.destination||'No destination configured')+' · '+state.status;
  $('packets').textContent=state.frames+' packets sent';$('arm').disabled=armed||!state.destination||user!=='operator';
@@ -189,7 +195,8 @@ async function put(clip,replace){
  if(!current()?.tracks.length)return tell('Create a track first',true);
  if(replace&&selectedClip?.rev!==state.rev)return tell('Show changed. Reselect clip.',true);
  if(replace&&num('track')!==selectedClip.track)return tell('Use copy and paste to change tracks',true);
- if(clip&&!Object.keys(clip.keys).length)return tell('Add a keyframe',true);
+ const nested=current().tracks[num('track')]?.target.startsWith('@');if(clip&&nested)clip.keys={};
+ if(clip&&!nested&&!Object.keys(clip.keys).length)return tell('Add a keyframe',true);
  if(await editTime('clip',{track:num('track'),remove:replace?selectedClip.remove:null,clip})){
  resetClip();renderTimeline(true)
  }
@@ -207,6 +214,7 @@ function interpolate(a,t){
  return x.value+(y.value-x.value)*(x.curve==='Hold'?0:x.curve==='Smooth'?w*w*(3-2*w):w)
 }
 function paint(c){
+ if(!Object.keys(c.keys).length)return '#526178';
  const stops=[];
  for(let j=0;j<=16;j++){
  const p={};for(const [k,a] of Object.entries(c.keys))p[k]=interpolate(a,c.offset+c.length*j/16);
@@ -268,11 +276,10 @@ $('roll').onclick=e=>{
  renderTimeline(true)
 };
 document.addEventListener('keydown',e=>{
- if(!online||$('question').open||$('files').open||e.target.matches('input,select,textarea'))return;
+ if(!online||$('blind').open||$('question').open||$('files').open||e.target.matches('input,select,textarea'))return;
  if(e.key==='/'){e.preventDefault();$('cmd').focus()}
  if(view!=='Timeline')return;
  const op=e.ctrlKey||e.metaKey?({c:'copy',v:'paste',z:'undo',y:'redo'})[e.key.toLowerCase()]:e.key==='Delete'?'delete':null;
  if(op){e.preventDefault();$(op).click()}
 });
 resetClip();sync();setInterval(()=>{if(token)sync()},250);
-
