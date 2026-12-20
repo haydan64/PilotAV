@@ -1,40 +1,401 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PilotAV · Show Engine</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
-<body>
-<template id="brand"><strong class="brand"><i></i>Pilot<span>AV</span></strong></template>
-<form id="login"><div class="logo"></div><h1>Show Engine</h1>
-<label>Account<select id="user"><option>operator</option><option>viewer</option></select></label>
-<label>Password<input type="password" id="password" autocomplete="current-password" required></label>
-<button class="primary">Sign in</button><output id="error"></output></form>
-<main hidden>
-<header><div class="logo"></div><button id="file">Untitled</button><nav></nav><span class="space"></span><b id="mode"></b><button id="window" title="Open current workspace in a new tab">↗</button><button id="logout">Sign out</button></header>
-<div id="offline" hidden>DISCONNECTED · Editing locked</div>
-<div id="desk">
-<section id="Fixtures">
-<div class="bar"><input type="search" id="filter" placeholder="Search patch or group 1"><label><input type="checkbox" id="lit"> On only</label><button id="all">Select visible</button><span class="space"></span><small id="total"></small></div>
-<div class="split"><div class="scroll"><table><thead><tr><th>Ch</th><th>Label</th><th>Profile</th><th>Universe / DMX</th><th>Intensity</th><th>Color</th><th>Owner</th></tr></thead><tbody id="fixtures"></tbody></table>
-<div class="empty" id="empty">No fixtures patched</div></div>
-<aside><h2>Patch fixtures</h2><form id="patch">
-<label>Label<input name="label" placeholder="Front wash"></label>
-<label>Profile<input name="profile" list="profiles" value="RGB" required title="Or enter a comma-separated slot list"></label>
-<datalist id="profiles"><option>Dimmer</option><option>RGB</option><option>RGBW</option><option>IRGB</option><option>Mover</option></datalist>
-<div class="pair"><label>First channel<input name="first" type="number" min="1" value="1" required></label><label>Count<input name="count" type="number" min="1" max="512" value="1" required></label>
-<label>Universe<input name="universe" type="number" min="1" value="1" required></label><label>Address<input name="address" type="number" min="1" max="512" value="1" required></label></div><button class="primary">Patch</button></form>
-<h2>Groups</h2><form id="group"><div class="row"><input name="id" aria-label="Group" type="number" min="1" value="1" required><input name="members" placeholder="Selection or 1 Thru 8"></div><button>Store group</button></form><div id="groups"></div>
-<h2>Programmer</h2><div class="row"><button data-cmd="Full">Full</button><button data-cmd="Out">Out</button><button data-cmd="Home">Home</button><button data-cmd="Release">Release</button></div>
-<div id="params"></div></aside></div></section>
-<section id="Cues" hidden><div class="bar">Sheet <input id="sheet" value="Main" list="sheets"><datalist id="sheets"></datalist><button class="primary" data-cmd="Next Cue">GO ▸</button><button data-cmd="Release Cue">Release sheet</button><span id="active"></span></div>
-<div class="split"><div class="scroll"><table><thead><tr><th>Cue</th><th>Name</th><th>Delay</th><th>Fade</th><th>Recorded channels</th><th>Playback</th></tr></thead><tbody id="cues"></tbody></table></div>
-<aside><h2>Record snapshot</h2><form id="record"><label>Cue number<input name="number" type="number" min="0" value="1" required></label><label>Name<input name="name"></label><div class="pair"><label>Delay · s<input name="delay" type="number" step="any" min="0" value="0"></label><label>Fade · s<input name="fade" type="number" step="any" min="0" value="1"></label></div><button class="primary">Record / update</button></form></aside></div></section>
-<section id="Timeline" hidden><div id="transport" class="bar"><select id="timeline"></select><button id="addTime">+ Timeline</button><button id="raise">Raise to top</button><strong id="clock">00:00.000</strong><button data-mode="stop">■</button><button data-mode="play" class="primary">▶ Play</button><button data-mode="pause">Ⅱ</button><button data-mode="next">Next cue</button><span class="space"></span><button id="undo">Undo</button><button id="redo">Redo</button></div>
-<div class="bar"><input id="target" placeholder="Channel or Group 1" title="Channel, Group 1 or @Timeline name"><button id="addTrack">+ Track</button><button id="marker">+ Cue marker</button><span class="space"></span>Zoom<input id="zoom" aria-label="Zoom" type="range" min="8" max="200" value="48">Labels<input type="range" id="labels" aria-label="Label width" min="100" max="360" value="190"></div>
-<div class="split"><div id="roll" class="scroll"></div><aside><h2>Lighting clip</h2><form id="clip"><label>Target track<select id="track"></select></label><div class="pair"><label>Start · s<input type="number" id="start" min="0" step="any" value="0"></label><label>Length · s<input type="number" id="length" min=".001" step="any" value="5"></label></div><label>Source offset · s<input type="number" id="offset" step="any" min="0" value="0"></label>
-<h2>Local keyframes</h2><div id="keys"></div><button type="button" id="key">+ Keyframe</button><button class="primary" id="apply">Create clip</button></form><div class="row"><button id="copy">Copy</button><button id="paste">Paste</button><button id="delete">Delete</button></div><button id="fresh">New clip</button></aside></div></section>
-<section id="Output" hidden><div class="bar"><b id="net"></b><span id="packets"></span><span class="space"></span><button id="arm">Enable output</button><button id="safe">Disarm</button></div><div class="bar"><form id="route" class="row">Logical<input name="logical" type="number" min="1" value="1">Output<input name="output" type="number" min="1" value="1"><button>Map universe</button></form></div><div class="scroll" id="monitor"></div></section>
-</div>
-<footer><b id="selected">0 selected</b><form id="console"><span>›</span><input id="cmd" autocomplete="off" placeholder="21 Thru 28 At 75" aria-label="Command"><button>Enter</button></form><output id="feedback"></output><small id="last"></small></footer>
-</main>
-<dialog id="files"><h2>Show files</h2><label>Show name<input id="name"></label><div class="row"><button id="new">New</button><button id="open">Open</button><button id="autosave">Autosave</button><button id="backup">Backup</button><button id="save" class="primary">Save as</button><button id="cancel">Cancel</button></div></dialog>
-<dialog id="blind"><form id="blindEdit"><h2 id="blindTitle"></h2><div id="blindParams"></div><button class="primary">Store blind edit</button><button id="exclude" type="button">Exclude channel</button><button id="exitBlind" type="button">Cancel</button></form></dialog>
-<dialog id="question"><form method="dialog"><label><span id="questionText"></span><input id="answer"></label><div class="row"><button value="ok" class="primary">Continue</button><button value="cancel">Cancel</button></div></form></dialog></body></html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>PilotAV · Show Engine</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/keys.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <template id="brand"
+      ><strong class="brand"><i></i>Pilot<span>AV</span></strong></template
+    >
+    <form id="login">
+      <div class="logo"></div>
+      <h1>Show Engine</h1>
+      <label
+        >Account<select id="user">
+          <option>operator</option>
+          <option>viewer</option>
+        </select></label
+      >
+      <label
+        >Password<input
+          type="password"
+          id="password"
+          autocomplete="current-password"
+          required
+      /></label>
+      <button class="primary">Sign in</button><output id="error"></output>
+    </form>
+    <main hidden>
+      <header>
+        <div class="logo"></div>
+        <button id="file">Untitled</button>
+        <nav></nav>
+        <span class="space"></span><b id="mode"></b
+        ><button id="window" title="Open current workspace in a new tab">
+          ↗</button
+        ><button id="logout">Sign out</button>
+      </header>
+      <div id="offline" hidden>DISCONNECTED · Editing locked</div>
+      <div id="desk">
+        <section id="Fixtures">
+          <div class="bar">
+            <input
+              type="search"
+              id="filter"
+              placeholder="Search patch or group 1"
+            /><label><input type="checkbox" id="lit" /> On only</label
+            ><button id="all">Select visible</button><span class="space"></span
+            ><small id="total"></small>
+          </div>
+          <div class="split">
+            <div class="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Ch</th>
+                    <th>Label</th>
+                    <th>Profile</th>
+                    <th>Universe / DMX</th>
+                    <th>Intensity</th>
+                    <th>Color</th>
+                    <th>Owner</th>
+                  </tr>
+                </thead>
+                <tbody id="fixtures"></tbody>
+              </table>
+              <div class="empty" id="empty">No fixtures patched</div>
+            </div>
+            <aside>
+              <h2>Patch fixtures</h2>
+              <form id="patch">
+                <label
+                  >Label<input name="label" placeholder="Front wash"
+                /></label>
+                <label
+                  >Profile<input
+                    name="profile"
+                    list="profiles"
+                    value="RGB"
+                    required
+                    title="Or enter a comma-separated slot list"
+                /></label>
+                <datalist id="profiles">
+                  <option>Dimmer</option>
+                  <option>RGB</option>
+                  <option>RGBW</option>
+                  <option>IRGB</option>
+                  <option>Mover</option>
+                </datalist>
+                <div class="pair">
+                  <label
+                    >First channel<input
+                      name="first"
+                      type="number"
+                      min="1"
+                      value="1"
+                      required /></label
+                  ><label
+                    >Count<input
+                      name="count"
+                      type="number"
+                      min="1"
+                      max="512"
+                      value="1"
+                      required
+                  /></label>
+                  <label
+                    >Universe<input
+                      name="universe"
+                      type="number"
+                      min="1"
+                      value="1"
+                      required /></label
+                  ><label
+                    >Address<input
+                      name="address"
+                      type="number"
+                      min="1"
+                      max="512"
+                      value="1"
+                      required
+                  /></label>
+                </div>
+                <button class="primary">Patch</button>
+              </form>
+              <h2>Groups</h2>
+              <form id="group">
+                <div class="row">
+                  <input
+                    name="id"
+                    aria-label="Group"
+                    type="number"
+                    min="1"
+                    value="1"
+                    required
+                  /><input name="members" placeholder="Selection or 1 Thru 8" />
+                </div>
+                <button>Store group</button>
+              </form>
+              <div id="groups"></div>
+              <h2>Programmer</h2>
+              <div class="row">
+                <button data-cmd="Full">Full</button
+                ><button data-cmd="Out">Out</button
+                ><button data-cmd="Home">Home</button
+                ><button data-cmd="Release">Release</button>
+              </div>
+              <div id="params"></div>
+            </aside>
+          </div>
+        </section>
+        <section id="Cues" hidden>
+          <div class="bar">
+            Sheet <input id="sheet" value="Main" list="sheets" /><datalist
+              id="sheets"
+            ></datalist
+            ><button class="primary" data-cmd="Next Cue">GO ▸</button
+            ><button data-cmd="Release Cue">Release sheet</button
+            ><span id="active"></span>
+          </div>
+          <div class="split">
+            <div class="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Cue</th>
+                    <th>Name</th>
+                    <th>Delay</th>
+                    <th>Fade</th>
+                    <th>Recorded channels</th>
+                    <th>Playback</th>
+                  </tr>
+                </thead>
+                <tbody id="cues"></tbody>
+              </table>
+            </div>
+            <aside>
+              <h2>Record snapshot</h2>
+              <form id="record">
+                <label
+                  >Cue number<input
+                    name="number"
+                    type="number"
+                    min="0"
+                    value="1"
+                    required /></label
+                ><label>Name<input name="name" /></label>
+                <div class="pair">
+                  <label
+                    >Delay · s<input
+                      name="delay"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value="0" /></label
+                  ><label
+                    >Fade · s<input
+                      name="fade"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value="1"
+                  /></label>
+                </div>
+                <button class="primary">Record / update</button>
+              </form>
+            </aside>
+          </div>
+        </section>
+        <section id="Timeline" hidden>
+          <div id="transport" class="bar">
+            <select id="timeline"></select
+            ><button id="addTime">+ Timeline</button
+            ><button id="raise">Raise to top</button
+            ><strong id="clock">00:00.000</strong
+            ><button data-mode="stop">■</button
+            ><button data-mode="play" class="primary">▶ Play</button
+            ><button data-mode="pause">Ⅱ</button
+            ><button data-mode="next">Next cue</button
+            ><span class="space"></span><button id="undo">Undo</button
+            ><button id="redo">Redo</button>
+          </div>
+          <div class="bar">
+            <input
+              id="target"
+              placeholder="Channel or Group 1"
+              title="Channel, Group 1 or @Timeline name"
+            /><button id="addTrack">+ Track</button
+            ><button id="marker">+ Cue marker</button
+            ><span class="space"></span>Zoom<input
+              id="zoom"
+              aria-label="Zoom"
+              type="range"
+              min="8"
+              max="200"
+              value="48"
+            />Labels<input
+              type="range"
+              id="labels"
+              aria-label="Label width"
+              min="100"
+              max="360"
+              value="190"
+            />
+          </div>
+          <div class="split">
+            <div id="roll" class="scroll"></div>
+            <aside>
+              <h2>Lighting clip</h2>
+              <form id="clip">
+                <label>Target track<select id="track"></select></label>
+                <div class="pair">
+                  <label
+                    >Start · s<input
+                      type="number"
+                      id="start"
+                      min="0"
+                      step="any"
+                      value="0" /></label
+                  ><label
+                    >Length · s<input
+                      type="number"
+                      id="length"
+                      min=".001"
+                      step="any"
+                      value="5"
+                  /></label>
+                </div>
+                <label
+                  >Source offset · s<input
+                    type="number"
+                    id="offset"
+                    step="any"
+                    min="0"
+                    value="0"
+                /></label>
+                <h2>Local keyframes</h2>
+                <div id="keys"></div>
+                <button type="button" id="key">+ Keyframe</button
+                ><button class="primary" id="apply">Create clip</button>
+              </form>
+              <div class="row">
+                <button id="copy">Copy</button><button id="paste">Paste</button
+                ><button id="delete">Delete</button>
+              </div>
+              <div class="row">
+                <button id="fresh">New clip</button
+                ><button id="split">Split at playhead</button>
+              </div>
+              <h2>Keyframe range · local seconds</h2>
+              <div class="pair">
+                <label
+                  >From<input
+                    type="number"
+                    id="fromKey"
+                    min="0"
+                    value="0"
+                    step="any" /></label
+                ><label
+                  >To<input
+                    id="toKey"
+                    type="number"
+                    min="0"
+                    value="5"
+                    step="any"
+                /></label>
+              </div>
+              <div class="row">
+                <button id="copyKeys">Copy keys</button
+                ><button id="pasteKeys">Paste at From</button>
+              </div>
+              <div class="row">
+                <select id="effect">
+                  <option>Pulse</option>
+                  <option>Strobe</option></select
+                ><input
+                  id="hz"
+                  title="Frequency (Hz)"
+                  type="number"
+                  min=".01"
+                  max="20"
+                  value="1"
+                  step=".1"
+                /><button id="generate">Fill intensity</button>
+              </div>
+            </aside>
+          </div>
+        </section>
+        <section id="Output" hidden>
+          <div class="bar">
+            <b id="net"></b><span id="packets"></span><span class="space"></span
+            ><button id="arm">Enable output</button
+            ><button id="safe">Disarm</button>
+          </div>
+          <div class="bar">
+            <form id="route" class="row">
+              Logical<input
+                name="logical"
+                type="number"
+                min="1"
+                value="1"
+              />Output<input
+                name="output"
+                type="number"
+                min="1"
+                value="1"
+              /><button>Map universe</button>
+            </form>
+          </div>
+          <div class="scroll" id="monitor"></div>
+        </section>
+      </div>
+      <footer>
+        <b id="selected">0 selected</b>
+        <form id="console">
+          <span>›</span
+          ><input
+            id="cmd"
+            autocomplete="off"
+            placeholder="21 Thru 28 At 75"
+            aria-label="Command"
+          /><button>Enter</button>
+        </form>
+        <output id="feedback"></output><small id="last"></small>
+      </footer>
+    </main>
+    <dialog id="files">
+      <h2>Show files</h2>
+      <label>Show name<input id="name" /></label>
+      <div class="row">
+        <button id="new">New</button><button id="open">Open</button
+        ><button id="autosave">Autosave</button
+        ><button id="backup">Backup</button
+        ><button id="save" class="primary">Save as</button
+        ><button id="cancel">Cancel</button>
+      </div>
+    </dialog>
+    <dialog id="blind">
+      <form id="blindEdit">
+        <h2 id="blindTitle"></h2>
+        <div id="blindParams"></div>
+        <button class="primary">Store blind edit</button
+        ><button id="exclude" type="button">Exclude channel</button
+        ><button id="exitBlind" type="button">Cancel</button>
+      </form>
+    </dialog>
+    <dialog id="question">
+      <form method="dialog">
+        <label><span id="questionText"></span><input id="answer" /></label>
+        <div class="row">
+          <button value="ok" class="primary">Continue</button
+          ><button value="cancel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

@@ -154,6 +154,7 @@ enum Action {
         index: usize,
         track: usize,
         remove: Option<usize>,
+        source: Option<usize>,
         clip: Option<Clip>,
     },
     Markers {
@@ -264,21 +265,26 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             index,
             track,
             remove,
+            source,
             clip,
         } => {
-            let tr = s
-                .timelines
-                .get_mut(*index)
-                .and_then(|t| t.tracks.get_mut(*track))
-                .ok_or("Track missing")?;
+            let timeline = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
             if let Some(i) = remove {
+                let tr = timeline
+                    .tracks
+                    .get_mut(source.unwrap_or(*track))
+                    .ok_or("Source missing")?;
                 if *i >= tr.clips.len() {
                     return Err("Clip missing".into());
                 }
                 tr.clips.remove(*i);
             }
             if let Some(c) = clip {
-                tr.overwrite(c.clone())
+                timeline
+                    .tracks
+                    .get_mut(*track)
+                    .ok_or("Track missing")?
+                    .overwrite(c.clone())
             }
         }
         Markers { index, markers } => {
@@ -594,6 +600,15 @@ async fn main() {
         .route(
             "/",
             get(|| async { Html(include_str!("../web/index.html")) }),
+        )
+        .route(
+            "/keys.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/keys.js"),
+                )
+            }),
         )
         .route(
             "/app.js",

@@ -1,285 +1,947 @@
-'use strict';
-const $=id=>document.getElementById(id), all=q=>[...document.querySelectorAll(q)];
-const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
-const num=id=>Number($(id).value), val=id=>$(id).value.trim();
-let state,selection=[],view='Fixtures',token=sessionStorage.pilotav,online=false,busy=false,reading=false;
-const pages=all('section').map(x=>x.id);
-all('.logo').forEach(x=>x.append($('brand').content.cloneNode(true)));
-function ask(message,initial=null){
- const dialog=$('question');
- $('questionText').textContent=message;
- $('answer').hidden=initial===null;$('answer').value=initial??'';
- dialog.returnValue='';dialog.showModal();
- if(initial!==null)$('answer').select();
- return new Promise(resolve=>{dialog.onclose=()=>resolve(dialog.returnValue==='ok'?(initial===null?true:$('answer').value):null)})
+"use strict";
+const $ = (id) => document.getElementById(id),
+  all = (q) => [...document.querySelectorAll(q)];
+const esc = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+const num = (id) => Number($(id).value),
+  val = (id) => $(id).value.trim();
+let state,
+  selection = [],
+  view = "Fixtures",
+  token = sessionStorage.pilotav,
+  online = false,
+  busy = false,
+  reading = false;
+const pages = all("section").map((x) => x.id);
+all(".logo").forEach((x) => x.append($("brand").content.cloneNode(true)));
+function ask(message, initial = null) {
+  const dialog = $("question");
+  $("questionText").textContent = message;
+  $("answer").hidden = initial === null;
+  $("answer").value = initial ?? "";
+  dialog.returnValue = "";
+  dialog.showModal();
+  if (initial !== null) $("answer").select();
+  return new Promise((resolve) => {
+    dialog.onclose = () =>
+      resolve(
+        dialog.returnValue === "ok"
+          ? initial === null
+            ? true
+            : $("answer").value
+          : null,
+      );
+  });
 }
-function tell(s,err=false){$('feedback').textContent=s;$('feedback').className=err?'err':''}
-function showPage(name){
- view=pages.includes(name)?name:'Fixtures';
- location.hash=view;
- pages.forEach(id=>$(id).hidden=id!==view);
- all('nav button').forEach(b=>b.classList.toggle('on',b.textContent===view));
- if(state)draw(true);
+function tell(s, err = false) {
+  $("feedback").textContent = s;
+  $("feedback").className = err ? "err" : "";
 }
-pages.forEach(id=>{
- const b=document.createElement('button');b.textContent=id;b.onclick=()=>showPage(id);
- document.querySelector('nav').append(b);
+function showPage(name) {
+  view = pages.includes(name) ? name : "Fixtures";
+  location.hash = view;
+  pages.forEach((id) => ($(id).hidden = id !== view));
+  all("nav button").forEach((b) =>
+    b.classList.toggle("on", b.textContent === view),
+  );
+  if (state) draw(true);
+}
+pages.forEach((id) => {
+  const b = document.createElement("button");
+  b.textContent = id;
+  b.onclick = () => showPage(id);
+  document.querySelector("nav").append(b);
 });
 showPage(location.hash.slice(1));
-$('window').onclick=()=>window.open(location.href,'_blank');
-async function api(path,body){
- const r=await fetch('/'+path,{method:body?'POST':'GET',headers:{Authorization:token||'', 'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store',signal:AbortSignal.timeout(5000)});
- if(r.status===401){token='';delete sessionStorage.pilotav;document.querySelector('main').hidden=true;$('login').hidden=false}
- if(!r.ok)throw Error(await r.text());
- return r.json();
+$("window").onclick = () => window.open(location.href, "_blank");
+async function api(path, body) {
+  const r = await fetch("/" + path, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: token || "", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (r.status === 401) {
+    token = "";
+    delete sessionStorage.pilotav;
+    document.querySelector("main").hidden = true;
+    $("login").hidden = false;
+  }
+  if (!r.ok) throw Error(await r.text());
+  return r.json();
 }
-function connection(ok){
- online=ok;$('offline').hidden=ok;
- for(const el of [$('desk'),$('blind'),$('files'),$('console'),$('file')])el.inert=!ok;
- if(!ok){$('cmd').value='';$('mode').textContent='Offline'}
+function connection(ok) {
+  online = ok;
+  $("offline").hidden = ok;
+  for (const el of [$("desk"), $("blind"), $("files"), $("console"), $("file")])
+    el.inert = !ok;
+  if (!ok) {
+    $("cmd").value = "";
+    $("mode").textContent = "Offline";
+  }
 }
-async function sync(force=false){
- if(!token||reading||busy)return;
- reading=true;
- try{
- const data=await api('state');
- if(busy)return;
- const changed=!online||data.rev!==state?.rev||force;
- if(!online||data.name!==state?.name){selection=[];resetClip()}
- state=data;selection=selection.filter(n=>state.values[n]);
- connection(true);$('login').hidden=true;document.querySelector('main').hidden=false;draw(changed);
- }catch(e){connection(false);tell(e.message,true)}finally{reading=false}
+async function sync(force = false) {
+  if (!token || reading || busy) return;
+  reading = true;
+  try {
+    const data = await api("state");
+    if (busy) return;
+    const changed = !online || data.rev !== state?.rev || force;
+    if (!online || data.name !== state?.name) {
+      selection = [];
+      resetClip();
+    }
+    state = data;
+    selection = selection.filter((n) => state.values[n]);
+    connection(true);
+    $("login").hidden = true;
+    document.querySelector("main").hidden = false;
+    draw(changed);
+  } catch (e) {
+    connection(false);
+    tell(e.message, true);
+  } finally {
+    reading = false;
+  }
 }
-async function send(action){
- if(!online||busy)return false;
- busy=true;
- try{
- const r=await api('action',{rev:action.rev??state.rev,selection,sheet:val('sheet')||'Main',action});
- selection=r.selection||[];tell(action.line||action.op+' · OK');return true;
- }catch(e){tell(e.message,true);if(e.name==='TypeError'||e.name==='TimeoutError')connection(false);return false}
- finally{busy=false;while(reading)await new Promise(resolve=>setTimeout(resolve,10));await sync(true)}
+async function send(action) {
+  if (!online || busy) return false;
+  busy = true;
+  try {
+    const r = await api("action", {
+      rev: action.rev ?? state.rev,
+      selection,
+      sheet: val("sheet") || "Main",
+      action,
+    });
+    selection = r.selection || [];
+    tell(action.line || action.op + " · OK");
+    return true;
+  } catch (e) {
+    tell(e.message, true);
+    if (e.name === "TypeError" || e.name === "TimeoutError") connection(false);
+    return false;
+  } finally {
+    busy = false;
+    while (reading) await new Promise((resolve) => setTimeout(resolve, 10));
+    await sync(true);
+  }
 }
-$('login').onsubmit=async e=>{
- e.preventDefault();
- try{token=sessionStorage.pilotav=(await api('login',{user:val('user'),password:$('password').value})).token;
- $('password').value='';$('error').textContent='';await sync()}
- catch(e){$('error').textContent=e.message}
+$("login").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    token = sessionStorage.pilotav = (
+      await api("login", { user: val("user"), password: $("password").value })
+    ).token;
+    $("password").value = "";
+    $("error").textContent = "";
+    await sync();
+  } catch (e) {
+    $("error").textContent = e.message;
+  }
 };
-$('logout').onclick=async()=>{try{await api('action',{rev:state.rev,action:{op:'logout'}})}finally{delete sessionStorage.pilotav;location.reload()}};
-$('file').onclick=()=>{$('name').value=state.name;$('files').showModal()};
-$('cancel').onclick=()=>$('files').close();
-for(const id of ['new','open','backup','autosave','save'])$(id).onclick=async()=>{
- if(!await ask(id==='save'?'Save current values and replace any file of this name?':'Replace current show and disarm output? Unsaved edits will be lost.'))return;
- $('files').close();await send({op:['backup','autosave'].includes(id)?'open':id,name:val('name'),backup:id==='backup',autosave:id==='autosave'});
+$("logout").onclick = async () => {
+  try {
+    await api("action", { rev: state.rev, action: { op: "logout" } });
+  } finally {
+    delete sessionStorage.pilotav;
+    location.reload();
+  }
 };
-function submit(id,fn){$(id).onsubmit=e=>{e.preventDefault();fn(Object.fromEntries(new FormData(e.target)))}}
-submit('patch',async p=>{
- if(await send({op:'patch',first:+p.first,count:+p.count,fixture:{label:p.label,address:+p.address,universe:+p.universe,profile:p.profile}})){
- const fields=$('patch').elements;
- fields.first.value=+p.first + +p.count;
- fields.address.value=+p.address+p.count*({Dimmer:1,RGB:3,RGBW:4,IRGB:4,Mover:12}[p.profile]||p.profile.split(',').length);
- }
+$("file").onclick = () => {
+  $("name").value = state.name;
+  $("files").showModal();
+};
+$("cancel").onclick = () => $("files").close();
+for (const id of ["new", "open", "backup", "autosave", "save"])
+  $(id).onclick = async () => {
+    if (
+      !(await ask(
+        id === "save"
+          ? "Save current values and replace any file of this name?"
+          : "Replace current show and disarm output? Unsaved edits will be lost.",
+      ))
+    )
+      return;
+    $("files").close();
+    await send({
+      op: ["backup", "autosave"].includes(id) ? "open" : id,
+      name: val("name"),
+      backup: id === "backup",
+      autosave: id === "autosave",
+    });
+  };
+function submit(id, fn) {
+  $(id).onsubmit = (e) => {
+    e.preventDefault();
+    fn(Object.fromEntries(new FormData(e.target)));
+  };
+}
+submit("patch", async (p) => {
+  if (
+    await send({
+      op: "patch",
+      first: +p.first,
+      count: +p.count,
+      fixture: {
+        label: p.label,
+        address: +p.address,
+        universe: +p.universe,
+        profile: p.profile,
+      },
+    })
+  ) {
+    const fields = $("patch").elements;
+    fields.first.value = +p.first + +p.count;
+    fields.address.value =
+      +p.address +
+      p.count *
+        ({ Dimmer: 1, RGB: 3, RGBW: 4, IRGB: 4, Mover: 12 }[p.profile] ||
+          p.profile.split(",").length);
+  }
 });
-submit('group',g=>send({op:'group',id:+g.id,members:g.members}));
-submit('route',r=>send({op:'map',logical:+r.logical,output:+r.output}));
-submit('record',r=>send({op:'record',name:r.name,number:+r.number,delay:+r.delay,fade:+r.fade}));
-const command=line=>send({op:'command',line});
-submit('console',async()=>{const line=val('cmd');if(line&&await command(line))$('cmd').value=''});
-all('[data-cmd]').forEach(b=>b.onclick=()=>command(b.dataset.cmd));
-const color=(p,scale=(p.intensity??100)/100)=>'rgb('+['red','green','blue'].map(k=>Math.round((p[k]??100)*2.55*scale)).join(',')+')';
-function visible(){
- const q=val('filter').toLowerCase(),patch=state.show.patch;
- return Object.keys(patch.fixtures).map(Number).filter(n=>{
- const f=patch.fixtures[n];
- return (!$('lit').checked||state.values[n].intensity>0)&&(q.startsWith('group ')?patch.groups[q.slice(6)]?.includes(n):
- [n,f.label,f.profile,'u'+f.universe].join(' ').toLowerCase().includes(q))
- });
-}
-$('filter').oninput=$('lit').onchange=()=>draw(true);
-$('all').onclick=()=>{selection=visible();draw(true)};
-$('fixtures').onclick=e=>{
- const n=Number(e.target.closest('tr')?.dataset.id);if(!n)return;
- if(e.shiftKey&&selection.length){let a=selection.at(-1);selection=visible().filter(i=>i>=Math.min(n,a)&&i<=Math.max(a,n))}
- else if(e.ctrlKey||e.metaKey)selection=selection.includes(n)?selection.filter(i=>i!==n):[...selection,n];
- else selection=[n];draw(true)
-};
-$('sheet').oninput=()=>draw(true);
-function draw(changed){
- const {show,values,owners,armed,user}=state;
- $('file').textContent=state.name+' ▾';$('mode').textContent=armed?'● LIVE':'◆ SANDBOX';$('mode').className=armed?'live':'';
- $('selected').textContent=selection.length+' selected';$('last').textContent=user+' / '+state.last;
- if(changed){
- $('sheets').innerHTML=Object.keys(show.sheets).map(s=>'<option>'+esc(s)+'</option>').join('');
- $('groups').innerHTML=Object.entries(show.patch.groups).map(([n,ids])=>'<button data-group="'+n+'">G'+n+' · '+ids.join(', ')+'</button>').join('');
- all('[data-group]').forEach(b=>b.onclick=()=>{selection=show.patch.groups[b.dataset.group].slice();draw(true)});
- }
- if(view==='Fixtures'){
- const ids=visible();$('total').textContent=ids.length+' fixtures';$('empty').hidden=!!ids.length;
- const html=ids.map(n=>{
- const f=show.patch.fixtures[n],p=values[n],o=owners[n]||{};
- return '<tr data-id="'+n+'" class="'+(selection.includes(n)?'on':'')+'"><td>'+n+'</td><td>'+esc(f.label)+'</td><td>'+esc(f.profile)+'</td><td>'+f.universe+' / '+f.address+'</td><td style="background:linear-gradient(90deg,#38555b '+p.intensity+'%,transparent 0)">'+p.intensity.toFixed(1)+'%</td><td><div style="background:'+color(p)+';height:14px"></div></td><td title="'+esc(JSON.stringify(o))+'">'+esc(o.intensity||'—')+'</td></tr>'
- }).join('');
- if(changed||html!==draw.rows){$('fixtures').innerHTML=html;draw.rows=html}
- if(changed){
- const p=values[selection[0]]||{};
- $('params').innerHTML=Object.entries(p).map(([k,v])=>'<label>'+esc(k)+'<input type="number" min="0" max="100" step=".1" data-param="'+esc(k)+'" value="'+v.toFixed(1)+'"></label>').join('');
- all('[data-param]').forEach(x=>x.onchange=()=>command('Set '+x.dataset.param+' '+x.value))
- }
- }else if(view==='Cues'&&changed){
- const sheet=val('sheet')||'Main';
- $('active').textContent=state.calls.map(([s,n])=>s+' Q'+n).join(' · ');
- $('cues').innerHTML=Object.entries(show.sheets[sheet]||{}).map(([n,c])=>'<tr class="'+(state.calls.some(([s,i])=>s===sheet&&i==n)?'on':'')+'"><td>'+n+'</td><td>'+esc(c.name)+'</td><td>'+c.delay+'s</td><td>'+c.fade+'s</td><td>'+Object.entries(c.look).map(([id,p])=>'<button title="Edit recorded values in blind mode" data-exclude="'+n+' '+id+'">'+id+' · '+p.intensity.toFixed(0)+'%</button>').join('')+'</td><td><button data-go="'+n+'">GO</button></td></tr>').join('');
- all('[data-go]').forEach(b=>b.onclick=()=>command('Go '+b.dataset.go));
- all('[data-exclude]').forEach(b=>b.onclick=async()=>{const [number,id]=b.dataset.exclude.split(' ').map(Number);const rev=state.rev;
- $('blindTitle').textContent='Blind · '+sheet+' Q'+number+' / Ch '+id;
- $('blindParams').innerHTML=Object.entries(show.sheets[sheet][number].look[id]).map(([k,v])=>'<label>'+esc(k)+'<input type="number" name="'+esc(k)+'" step="any" min="0" max="100" required value="'+v+'"></label>').join('');
- $('exitBlind').onclick=()=>$('blind').close();
- $('exclude').onclick=()=>{$('blind').close();send({op:'exclude',number,id,rev})};
- submit('blindEdit',data=>{$('blind').close();send({op:'blind',number,id,rev,values:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,+v]))})});
- $('blind').showModal()});
- }else if(view==='Output'){
- $('net').textContent=state.protocol+' / '+(state.destination||'No destination configured')+' · '+state.status;
- $('packets').textContent=state.frames+' packets sent';$('arm').disabled=armed||!state.destination||user!=='operator';
- const html=Object.entries(state.dmx).map(([u,slots])=>'<h2>Output universe '+u+'</h2><div class="universe">'+slots.map((v,i)=>'<div style="background:rgb('+[25+v*.25,25+v*.38,26+v*.45]+')"><small>'+ (i+1)+'</small>'+v+'</div>').join('')+'</div>').join('');
- if(changed||html!==draw.dmx){$('monitor').innerHTML=html;draw.dmx=html}
- }else if(view==='Timeline')renderTimeline(changed)
-}
-$('arm').onclick=async()=>{const rev=state.rev;if(await ask('Send the current look to '+state.destination+' via '+state.protocol+' now?'))send({op:'arm',enable:true,rev})};
-$('safe').onclick=()=>send({op:'arm',enable:false});
-let selectedClip=null,clipboard=null,expanded=new Set();
-const index=()=>num('timeline'),current=()=>state.show.timelines[index()];
-const editTime=(op,data={})=>send({op,index:index(),...data});
-$('addTime').onclick=async()=>{const name=await ask('Timeline name','');if(name&&await editTime('timeline',{name})){
- $('timeline').value=state.show.timelines.length-1;$('timeline').onchange()
-}};
-$('timeline').onchange=()=>{expanded.clear();resetClip();renderTimeline(true)};
-$('raise').onclick=async()=>{if(await editTime('raise')){$('timeline').value=0;$('timeline').onchange()}};
-$('addTrack').onclick=()=>editTime('track',{target:val('target')||selection.join(' + ')});
-all('[data-mode]').forEach(b=>b.onclick=()=>editTime('transport',{mode:b.dataset.mode}));
-for(const op of ['undo','redo'])$(op).onclick=async()=>{if(await send({op}))resetClip()};
-$('marker').onclick=async()=>{
- const t=current();if(!t)return;
- const time=t.position,markers=t.markers.filter(m=>m.time!==time);
- const a=markers.filter(m=>m.time<time).at(-1)?.number??0,b=markers.find(m=>m.time>time)?.number;
- const number=await ask('Cue number at '+time.toFixed(2)+'s',b===undefined?a+1:(a+b)/2);
- if(number===null)return;
- markers.push({time,number:+number,pause:!!await ask('Pause on arrival? Cancel to continue through.'),repeat:!!await ask('Loop this segment? Cancel for one pass.')});
- editTime('markers',{markers:markers.sort((a,b)=>a.time-b.time)})
-};
-function addKey(param='intensity',time=0,value=100,curve='Linear'){
- const div=document.createElement('div');div.className='key';
- div.innerHTML='<input title="Parameter" required value="'+esc(param)+'"><input title="Local seconds" type="number" required min="0" step="any" value="'+time+'"><input title="Percent" type="number" required min="0" max="100" step="any" value="'+value+'"><select title="Curve"><option>Linear</option><option>Smooth</option><option>Hold</option></select><button type="button" title="Remove key">×</button>';
- div.querySelector('select').value=curve;div.lastChild.onclick=()=>div.remove();$('keys').append(div)
-}
-$('key').onclick=()=>addKey('intensity',num('length')+num('offset'),0);
-function loadClip(c,i,j){
- selectedClip=j==null?null:{track:i,remove:j,rev:state.rev};
- $('track').value=i;$('start').value=c.start;$('length').value=c.length;$('offset').value=c.offset;
- $('keys').replaceChildren();for(const [p,keys] of Object.entries(c.keys))for(const k of keys)addKey(p,k.time,k.value,k.curve);
- $('apply').textContent=selectedClip?'Update clip':'Create clip';
-}
-function resetClip(){
- loadClip({start:0,length:5,offset:0,keys:{intensity:[{time:0,value:100,curve:'Linear'}]}},num('track'),null);
-}
-$('fresh').onclick=()=>{resetClip();renderTimeline(true)};
-function draft(){
- const keys=Object.create(null);
- for(const row of all('.key')){
- const [p,t,v,c]=row.children;
- (keys[p.value.trim()]??=[]).push({time:+t.value,value:+v.value,curve:c.value})
- }
- for(const a of Object.values(keys))a.sort((a,b)=>a.time-b.time);
- return {start:num('start'),length:num('length'),offset:num('offset'),keys}
-}
-async function put(clip,replace){
- if(!current()?.tracks.length)return tell('Create a track first',true);
- if(replace&&selectedClip?.rev!==state.rev)return tell('Show changed. Reselect clip.',true);
- if(replace&&num('track')!==selectedClip.track)return tell('Use copy and paste to change tracks',true);
- const nested=current().tracks[num('track')]?.target.startsWith('@');if(clip&&nested)clip.keys={};
- if(clip&&!nested&&!Object.keys(clip.keys).length)return tell('Add a keyframe',true);
- if(await editTime('clip',{track:num('track'),remove:replace?selectedClip.remove:null,clip})){
- resetClip();renderTimeline(true)
- }
-}
-submit('clip',()=>put(draft(),!!selectedClip));
-$('copy').onclick=()=>{clipboard=draft();tell('Clip copied')};
-$('paste').onclick=()=>clipboard&&put({...clipboard,start:num('start')},false);
-$('delete').onclick=()=>selectedClip&&put(null,true);
-$('zoom').oninput=$('labels').oninput=()=>renderTimeline(true);
-function interpolate(a,t){
- if(!a?.length)return 100;
- let i=a.findIndex(k=>k.time>t);
- if(i<0)return a.at(-1).value;if(!i)return a[0].value;
- const x=a[i-1],y=a[i],w=(t-x.time)/(y.time-x.time);
- return x.value+(y.value-x.value)*(x.curve==='Hold'?0:x.curve==='Smooth'?w*w*(3-2*w):w)
-}
-function paint(c){
- if(!Object.keys(c.keys).length)return '#526178';
- const stops=[];
- for(let j=0;j<=16;j++){
- const p={};for(const [k,a] of Object.entries(c.keys))p[k]=interpolate(a,c.offset+c.length*j/16);
- stops.push(color(p))
- }
- return 'linear-gradient(90deg,'+stops.join(',')+')'
-}
-function renderTimeline(changed){
- const box=$('roll'),z=num('zoom'),l=num('labels');
- if(changed){
- const old=index();$('timeline').innerHTML=state.show.timelines.map((t,i)=>'<option value="'+i+'">'+esc(t.name)+'</option>').join('');
- $('timeline').value=Math.min(old,Math.max(0,state.show.timelines.length-1))
- }
- const t=current(),p=t?.position||0;
- $('clock').textContent=String(Math.floor(p/60)).padStart(2,'0')+':'+(p%60).toFixed(3).padStart(6,'0');
- $('clock').style.color=state.playing[index()]?'#a6ecc7':'';
- if(!t){box.innerHTML='<div class="empty">Add a timeline to begin</div>';$('track').replaceChildren();return}
- if(changed){
- const old=num('track');$('track').innerHTML=t.tracks.map((tr,i)=>'<option value="'+i+'">'+esc(tr.target)+'</option>').join('');
- $('track').value=Math.min(old,t.tracks.length-1);
- box.style.setProperty('--unit',z+'px');box.style.setProperty('--labels',l+'px');
- let duration=Math.max(60,p+10);
- for(const tr of t.tracks)for(const c of tr.clips)duration=Math.max(duration,c.start+c.length+10);
- const width=Math.min(16000000,l+duration*z);
- const lane=(label,cls='',attr='')=>'<div class="lane '+cls+'" style="width:'+width+'px" '+attr+'><b>'+label+'</b>';
- let html=lane('TIME  /  SEC','ruler');
- for(let i=0;i<duration;i+=Math.max(Math.ceil(52/z),Math.ceil(duration/2000)))html+='<span style="left:'+(l+i*z+4)+'px">'+i+'s</span>';
- for(const m of t.markers)html+='<em style="left:'+(l+m.time*z)+'px">◆ '+m.number+(m.repeat?' ↻':'')+(m.pause?' Ⅱ':'')+'</em>';
- html+='</div>';
- t.tracks.forEach((tr,i)=>{
- html+=lane((expanded.has(i)?'▾ ':'▸ ')+esc(tr.target),'','data-tr="'+i+'"');
- tr.clips.forEach((c,j)=>{
- const picked=selectedClip?.track===i&&selectedClip.remove===j;
- html+='<button class="'+(picked?'picked':'')+'" data-clip="'+j+'" title="'+c.start+'s · '+c.length+'s" style="left:'+(l+c.start*z)+'px;width:'+Math.max(2,c.length*z-2)+'px;background:'+paint(c)+'"></button>'
- });
- html+='</div>';
- if(expanded.has(i))for(const k of new Set(tr.clips.flatMap(c=>Object.keys(c.keys)))){
- html+=lane(esc(k),'sub','data-tr="'+i+'"');
- tr.clips.forEach((c,j)=>{
- const keys=c.keys[k];if(!keys)return;
- const w=c.length*z,pts=Array.from({length:81},(_,a)=>[a*w/80,48-interpolate(keys,c.offset+c.length*a/80)*.44].join(',')).join(' ');
- html+='<svg data-clip="'+j+'" width="'+w+'" style="left:'+(l+c.start*z)+'px"><polyline points="'+pts+'" stroke="#9bc6d4" fill="none"/>'+keys.map(a=>'<circle cx="'+((a.time-c.offset)*z)+'" cy="'+(48-a.value*.44)+'" r="4" fill="#efbd68"/>').join('')+'</svg>'
- });
- html+='</div>'
- }
- });
- box.innerHTML=html+'<div id="head"></div>';$('head').style.height=box.scrollHeight+'px';
- }
- if($('head'))$('head').style.left=l+p*z+'px'
-}
-$('roll').onclick=e=>{
- const lane=e.target.closest('.lane');if(!lane)return;
- const i=+lane.dataset.tr,clip=e.target.closest('[data-clip]');
- const time=Math.max(0,Math.round((e.clientX-lane.getBoundingClientRect().left-num('labels'))/num('zoom')*10)/10);
- if(lane.classList.contains('ruler'))return editTime('transport',{mode:'seek',position:time});
- if(e.target.tagName==='B'){if(!expanded.delete(i))expanded.add(i)}
- else if(clip){const j=+clip.dataset.clip;loadClip(current().tracks[i].clips[j],i,j)}
- else{resetClip();$('track').value=i;$('start').value=time}
- renderTimeline(true)
-};
-document.addEventListener('keydown',e=>{
- if(!online||$('blind').open||$('question').open||$('files').open||e.target.matches('input,select,textarea'))return;
- if(e.key==='/'){e.preventDefault();$('cmd').focus()}
- if(view!=='Timeline')return;
- const op=e.ctrlKey||e.metaKey?({c:'copy',v:'paste',z:'undo',y:'redo'})[e.key.toLowerCase()]:e.key==='Delete'?'delete':null;
- if(op){e.preventDefault();$(op).click()}
+submit("group", (g) => send({ op: "group", id: +g.id, members: g.members }));
+submit("route", (r) =>
+  send({ op: "map", logical: +r.logical, output: +r.output }),
+);
+submit("record", (r) =>
+  send({
+    op: "record",
+    name: r.name,
+    number: +r.number,
+    delay: +r.delay,
+    fade: +r.fade,
+  }),
+);
+const command = (line) => send({ op: "command", line });
+submit("console", async () => {
+  const line = val("cmd");
+  if (line && (await command(line))) $("cmd").value = "";
 });
-resetClip();sync();setInterval(()=>{if(token)sync()},250);
+all("[data-cmd]").forEach((b) => (b.onclick = () => command(b.dataset.cmd)));
+const color = (p, scale = (p.intensity ?? 100) / 100) =>
+  "rgb(" +
+  ["red", "green", "blue"]
+    .map((k) => Math.round((p[k] ?? 100) * 2.55 * scale))
+    .join(",") +
+  ")";
+function visible() {
+  const q = val("filter").toLowerCase(),
+    patch = state.show.patch;
+  return Object.keys(patch.fixtures)
+    .map(Number)
+    .filter((n) => {
+      const f = patch.fixtures[n];
+      return (
+        (!$("lit").checked || state.values[n].intensity > 0) &&
+        (q.startsWith("group ")
+          ? patch.groups[q.slice(6)]?.includes(n)
+          : [n, f.label, f.profile, "u" + f.universe]
+              .join(" ")
+              .toLowerCase()
+              .includes(q))
+      );
+    });
+}
+$("filter").oninput = $("lit").onchange = () => draw(true);
+$("all").onclick = () => {
+  selection = visible();
+  draw(true);
+};
+$("fixtures").onclick = (e) => {
+  const n = Number(e.target.closest("tr")?.dataset.id);
+  if (!n) return;
+  if (e.shiftKey && selection.length) {
+    let a = selection.at(-1);
+    selection = visible().filter(
+      (i) => i >= Math.min(n, a) && i <= Math.max(a, n),
+    );
+  } else if (e.ctrlKey || e.metaKey)
+    selection = selection.includes(n)
+      ? selection.filter((i) => i !== n)
+      : [...selection, n];
+  else selection = [n];
+  draw(true);
+};
+$("sheet").oninput = () => draw(true);
+function draw(changed) {
+  const { show, values, owners, armed, user } = state;
+  $("file").textContent = state.name + " ▾";
+  $("mode").textContent = armed ? "● LIVE" : "◆ SANDBOX";
+  $("mode").className = armed ? "live" : "";
+  $("selected").textContent = selection.length + " selected";
+  $("last").textContent = user + " / " + state.last;
+  if (changed) {
+    $("sheets").innerHTML = Object.keys(show.sheets)
+      .map((s) => "<option>" + esc(s) + "</option>")
+      .join("");
+    $("groups").innerHTML = Object.entries(show.patch.groups)
+      .map(
+        ([n, ids]) =>
+          '<button data-group="' +
+          n +
+          '">G' +
+          n +
+          " · " +
+          ids.join(", ") +
+          "</button>",
+      )
+      .join("");
+    all("[data-group]").forEach(
+      (b) =>
+        (b.onclick = () => {
+          selection = show.patch.groups[b.dataset.group].slice();
+          draw(true);
+        }),
+    );
+  }
+  if (view === "Fixtures") {
+    const ids = visible();
+    $("total").textContent = ids.length + " fixtures";
+    $("empty").hidden = !!ids.length;
+    const html = ids
+      .map((n) => {
+        const f = show.patch.fixtures[n],
+          p = values[n],
+          o = owners[n] || {};
+        return (
+          '<tr data-id="' +
+          n +
+          '" class="' +
+          (selection.includes(n) ? "on" : "") +
+          '"><td>' +
+          n +
+          "</td><td>" +
+          esc(f.label) +
+          "</td><td>" +
+          esc(f.profile) +
+          "</td><td>" +
+          f.universe +
+          " / " +
+          f.address +
+          '</td><td style="background:linear-gradient(90deg,#38555b ' +
+          p.intensity +
+          '%,transparent 0)">' +
+          p.intensity.toFixed(1) +
+          '%</td><td><div style="background:' +
+          color(p) +
+          ';height:14px"></div></td><td title="' +
+          esc(JSON.stringify(o)) +
+          '">' +
+          esc(o.intensity || "—") +
+          "</td></tr>"
+        );
+      })
+      .join("");
+    if (changed || html !== draw.rows) {
+      $("fixtures").innerHTML = html;
+      draw.rows = html;
+    }
+    if (changed) {
+      const p = values[selection[0]] || {};
+      $("params").innerHTML = Object.entries(p)
+        .map(
+          ([k, v]) =>
+            "<label>" +
+            esc(k) +
+            '<input type="number" min="0" max="100" step=".1" data-param="' +
+            esc(k) +
+            '" value="' +
+            v.toFixed(1) +
+            '"></label>',
+        )
+        .join("");
+      all("[data-param]").forEach(
+        (x) =>
+          (x.onchange = () =>
+            command("Set " + x.dataset.param + " " + x.value)),
+      );
+    }
+  } else if (view === "Cues" && changed) {
+    const sheet = val("sheet") || "Main";
+    $("active").textContent = state.calls
+      .map(([s, n]) => s + " Q" + n)
+      .join(" · ");
+    $("cues").innerHTML = Object.entries(show.sheets[sheet] || {})
+      .map(
+        ([n, c]) =>
+          '<tr class="' +
+          (state.calls.some(([s, i]) => s === sheet && i == n) ? "on" : "") +
+          '"><td>' +
+          n +
+          "</td><td>" +
+          esc(c.name) +
+          "</td><td>" +
+          c.delay +
+          "s</td><td>" +
+          c.fade +
+          "s</td><td>" +
+          Object.entries(c.look)
+            .map(
+              ([id, p]) =>
+                '<button title="Edit recorded values in blind mode" data-exclude="' +
+                n +
+                " " +
+                id +
+                '">' +
+                id +
+                " · " +
+                p.intensity.toFixed(0) +
+                "%</button>",
+            )
+            .join("") +
+          '</td><td><button data-go="' +
+          n +
+          '">GO</button></td></tr>',
+      )
+      .join("");
+    all("[data-go]").forEach(
+      (b) => (b.onclick = () => command("Go " + b.dataset.go)),
+    );
+    all("[data-exclude]").forEach(
+      (b) =>
+        (b.onclick = async () => {
+          const [number, id] = b.dataset.exclude.split(" ").map(Number);
+          const rev = state.rev;
+          $("blindTitle").textContent =
+            "Blind · " + sheet + " Q" + number + " / Ch " + id;
+          $("blindParams").innerHTML = Object.entries(
+            show.sheets[sheet][number].look[id],
+          )
+            .map(
+              ([k, v]) =>
+                "<label>" +
+                esc(k) +
+                '<input type="number" name="' +
+                esc(k) +
+                '" step="any" min="0" max="100" required value="' +
+                v +
+                '"></label>',
+            )
+            .join("");
+          $("exitBlind").onclick = () => $("blind").close();
+          $("exclude").onclick = () => {
+            $("blind").close();
+            send({ op: "exclude", number, id, rev });
+          };
+          submit("blindEdit", (data) => {
+            $("blind").close();
+            send({
+              op: "blind",
+              number,
+              id,
+              rev,
+              values: Object.fromEntries(
+                Object.entries(data).map(([k, v]) => [k, +v]),
+              ),
+            });
+          });
+          $("blind").showModal();
+        }),
+    );
+  } else if (view === "Output") {
+    $("net").textContent =
+      state.protocol +
+      " / " +
+      (state.destination || "No destination configured") +
+      " · " +
+      state.status;
+    $("packets").textContent = state.frames + " packets sent";
+    $("arm").disabled = armed || !state.destination || user !== "operator";
+    const html = Object.entries(state.dmx)
+      .map(
+        ([u, slots]) =>
+          "<h2>Output universe " +
+          u +
+          '</h2><div class="universe">' +
+          slots
+            .map(
+              (v, i) =>
+                '<div style="background:rgb(' +
+                [25 + v * 0.25, 25 + v * 0.38, 26 + v * 0.45] +
+                ')"><small>' +
+                (i + 1) +
+                "</small>" +
+                v +
+                "</div>",
+            )
+            .join("") +
+          "</div>",
+      )
+      .join("");
+    if (changed || html !== draw.dmx) {
+      $("monitor").innerHTML = html;
+      draw.dmx = html;
+    }
+  } else if (view === "Timeline") renderTimeline(changed);
+}
+$("arm").onclick = async () => {
+  const rev = state.rev;
+  if (
+    await ask(
+      "Send the current look to " +
+        state.destination +
+        " via " +
+        state.protocol +
+        " now?",
+    )
+  )
+    send({ op: "arm", enable: true, rev });
+};
+$("safe").onclick = () => send({ op: "arm", enable: false });
+let selectedClip = null,
+  clipboard = null,
+  expanded = new Set();
+const index = () => num("timeline"),
+  current = () => state.show.timelines[index()];
+const editTime = (op, data = {}) => send({ op, index: index(), ...data });
+$("addTime").onclick = async () => {
+  const name = await ask("Timeline name", "");
+  if (name && (await editTime("timeline", { name }))) {
+    $("timeline").value = state.show.timelines.length - 1;
+    $("timeline").onchange();
+  }
+};
+$("timeline").onchange = () => {
+  expanded.clear();
+  resetClip();
+  renderTimeline(true);
+};
+$("raise").onclick = async () => {
+  if (await editTime("raise")) {
+    $("timeline").value = 0;
+    $("timeline").onchange();
+  }
+};
+$("addTrack").onclick = () =>
+  editTime("track", { target: val("target") || selection.join(" + ") });
+all("[data-mode]").forEach(
+  (b) => (b.onclick = () => editTime("transport", { mode: b.dataset.mode })),
+);
+for (const op of ["undo", "redo"])
+  $(op).onclick = async () => {
+    if (await send({ op })) resetClip();
+  };
+$("marker").onclick = async () => {
+  const t = current();
+  if (!t) return;
+  const time = t.position,
+    markers = t.markers.filter((m) => m.time !== time);
+  const a = markers.filter((m) => m.time < time).at(-1)?.number ?? 0,
+    b = markers.find((m) => m.time > time)?.number;
+  const number = await ask(
+    "Cue number at " + time.toFixed(2) + "s",
+    b === undefined ? a + 1 : (a + b) / 2,
+  );
+  if (number === null) return;
+  markers.push({
+    time,
+    number: +number,
+    pause: !!(await ask("Pause on arrival? Cancel to continue through.")),
+    repeat: !!(await ask("Loop this segment? Cancel for one pass.")),
+  });
+  editTime("markers", { markers: markers.sort((a, b) => a.time - b.time) });
+};
+function addKey(param = "intensity", time = 0, value = 100, curve = "Linear") {
+  const div = document.createElement("div");
+  div.className = "key";
+  div.innerHTML =
+    '<input title="Parameter" required value="' +
+    esc(param) +
+    '"><input title="Local seconds" type="number" required min="0" step="any" value="' +
+    time +
+    '"><input title="Percent" type="number" required min="0" max="100" step="any" value="' +
+    value +
+    '"><select title="Curve"><option>Linear</option><option>Smooth</option><option>Hold</option></select><button type="button" title="Remove key">×</button>';
+  div.querySelector("select").value = curve;
+  div.lastChild.onclick = () => div.remove();
+  $("keys").append(div);
+}
+$("key").onclick = () => addKey("intensity", num("length") + num("offset"), 0);
+function loadClip(c, i, j) {
+  selectedClip = j == null ? null : { track: i, remove: j, rev: state.rev };
+  $("track").value = i;
+  $("start").value = c.start;
+  $("length").value = c.length;
+  $("offset").value = c.offset;
+  $("fromKey").value = c.offset;
+  $("toKey").value = c.offset + c.length;
+  $("keys").replaceChildren();
+  for (const [p, keys] of Object.entries(c.keys))
+    for (const k of keys) addKey(p, k.time, k.value, k.curve);
+  $("apply").textContent = selectedClip ? "Update clip" : "Create clip";
+}
+function resetClip() {
+  loadClip(
+    {
+      start: 0,
+      length: 5,
+      offset: 0,
+      keys: { intensity: [{ time: 0, value: 100, curve: "Linear" }] },
+    },
+    num("track"),
+    null,
+  );
+}
+$("fresh").onclick = () => {
+  resetClip();
+  renderTimeline(true);
+};
+function draft() {
+  const keys = Object.create(null);
+  for (const row of all(".key")) {
+    const [p, t, v, c] = row.children;
+    (keys[p.value.trim()] ??= []).push({
+      time: +t.value,
+      value: +v.value,
+      curve: c.value,
+    });
+  }
+  for (const a of Object.values(keys)) a.sort((a, b) => a.time - b.time);
+  return {
+    start: num("start"),
+    length: num("length"),
+    offset: num("offset"),
+    keys,
+  };
+}
+async function put(clip, replace) {
+  if (!current()?.tracks.length) return tell("Create a track first", true);
+  if (replace && selectedClip?.rev !== state.rev)
+    return tell("Show changed. Reselect clip.", true);
+  if (
+    replace &&
+    clip &&
+    current().tracks[selectedClip.track].target.startsWith("@") !==
+      current().tracks[num("track")].target.startsWith("@")
+  )
+    return tell("Incompatible track", true);
+  const nested = current().tracks[num("track")]?.target.startsWith("@");
+  if (clip && nested) clip.keys = {};
+  if (clip && !nested && !Object.keys(clip.keys).length)
+    return tell("Add a keyframe", true);
+  if (
+    await editTime("clip", {
+      track: num("track"),
+      remove: replace ? selectedClip.remove : null,
+      source: replace ? selectedClip.track : null,
+      clip,
+    })
+  ) {
+    resetClip();
+    renderTimeline(true);
+  }
+}
+submit("clip", () => put(draft(), !!selectedClip));
+$("copy").onclick = () => {
+  clipboard = draft();
+  tell("Clip copied");
+};
+$("paste").onclick = () =>
+  clipboard && put({ ...clipboard, start: num("start") }, false);
+$("delete").onclick = () => selectedClip && put(null, true);
+$("zoom").oninput = $("labels").oninput = () => renderTimeline(true);
+function interpolate(a, t) {
+  if (!a?.length) return 100;
+  let i = a.findIndex((k) => k.time > t);
+  if (i < 0) return a.at(-1).value;
+  if (!i) return a[0].value;
+  const x = a[i - 1],
+    y = a[i],
+    w = (t - x.time) / (y.time - x.time);
+  return (
+    x.value +
+    (y.value - x.value) *
+      (x.curve === "Hold" ? 0 : x.curve === "Smooth" ? w * w * (3 - 2 * w) : w)
+  );
+}
+function paint(c) {
+  if (!Object.keys(c.keys).length) return "#526178";
+  const stops = [];
+  for (let j = 0; j <= 16; j++) {
+    const p = {};
+    for (const [k, a] of Object.entries(c.keys))
+      p[k] = interpolate(a, c.offset + (c.length * j) / 16);
+    stops.push(color(p));
+  }
+  return "linear-gradient(90deg," + stops.join(",") + ")";
+}
+function renderTimeline(changed) {
+  const box = $("roll"),
+    z = num("zoom"),
+    l = num("labels");
+  if (changed) {
+    const old = index();
+    $("timeline").innerHTML = state.show.timelines
+      .map((t, i) => '<option value="' + i + '">' + esc(t.name) + "</option>")
+      .join("");
+    $("timeline").value = Math.min(
+      old,
+      Math.max(0, state.show.timelines.length - 1),
+    );
+  }
+  const t = current(),
+    p = t?.position || 0;
+  $("clock").textContent =
+    String(Math.floor(p / 60)).padStart(2, "0") +
+    ":" +
+    (p % 60).toFixed(3).padStart(6, "0");
+  $("clock").style.color = state.playing[index()] ? "#a6ecc7" : "";
+  if (!t) {
+    box.innerHTML = '<div class="empty">Add a timeline to begin</div>';
+    $("track").replaceChildren();
+    return;
+  }
+  if (changed) {
+    const old = num("track");
+    $("track").innerHTML = t.tracks
+      .map(
+        (tr, i) => '<option value="' + i + '">' + esc(tr.target) + "</option>",
+      )
+      .join("");
+    $("track").value = Math.min(old, t.tracks.length - 1);
+    box.style.setProperty("--unit", z + "px");
+    box.style.setProperty("--labels", l + "px");
+    let duration = Math.max(60, p + 10);
+    for (const tr of t.tracks)
+      for (const c of tr.clips)
+        duration = Math.max(duration, c.start + c.length + 10);
+    const width = Math.min(16000000, l + duration * z);
+    const lane = (label, cls = "", attr = "") =>
+      '<div class="lane ' +
+      cls +
+      '" style="width:' +
+      width +
+      'px" ' +
+      attr +
+      "><b>" +
+      label +
+      "</b>";
+    let html = lane("TIME  /  SEC", "ruler");
+    for (
+      let i = 0;
+      i < duration;
+      i += Math.max(Math.ceil(52 / z), Math.ceil(duration / 2000))
+    )
+      html += '<span style="left:' + (l + i * z + 4) + 'px">' + i + "s</span>";
+    for (const m of t.markers)
+      html +=
+        '<em style="left:' +
+        (l + m.time * z) +
+        'px">◆ ' +
+        m.number +
+        (m.repeat ? " ↻" : "") +
+        (m.pause ? " Ⅱ" : "") +
+        "</em>";
+    html += "</div>";
+    t.tracks.forEach((tr, i) => {
+      html += lane(
+        (expanded.has(i) ? "▾ " : "▸ ") + esc(tr.target),
+        "",
+        'data-tr="' + i + '"',
+      );
+      tr.clips.forEach((c, j) => {
+        const picked = selectedClip?.track === i && selectedClip.remove === j;
+        html +=
+          '<button draggable="true" class="' +
+          (picked ? "picked" : "") +
+          '" data-clip="' +
+          j +
+          '" title="' +
+          c.start +
+          "s · " +
+          c.length +
+          's" style="left:' +
+          (l + c.start * z) +
+          "px;width:" +
+          Math.max(2, c.length * z - 2) +
+          "px;background:" +
+          paint(c) +
+          '"></button>';
+      });
+      html += "</div>";
+      if (expanded.has(i))
+        for (const k of new Set(tr.clips.flatMap((c) => Object.keys(c.keys)))) {
+          html += lane(esc(k), "sub", 'data-tr="' + i + '"');
+          tr.clips.forEach((c, j) => {
+            const keys = c.keys[k];
+            if (!keys) return;
+            const w = c.length * z,
+              pts = Array.from({ length: 81 }, (_, a) =>
+                [
+                  (a * w) / 80,
+                  48 - interpolate(keys, c.offset + (c.length * a) / 80) * 0.44,
+                ].join(","),
+              ).join(" ");
+            html +=
+              '<svg data-clip="' +
+              j +
+              '" width="' +
+              w +
+              '" style="left:' +
+              (l + c.start * z) +
+              'px"><polyline points="' +
+              pts +
+              '" stroke="#9bc6d4" fill="none"/>' +
+              keys
+                .map(
+                  (a) =>
+                    '<circle cx="' +
+                    (a.time - c.offset) * z +
+                    '" cy="' +
+                    (48 - a.value * 0.44) +
+                    '" r="4" fill="#efbd68"/>',
+                )
+                .join("") +
+              "</svg>";
+          });
+          html += "</div>";
+        }
+    });
+    box.innerHTML = html + '<div id="head"></div>';
+    $("head").style.height = box.scrollHeight + "px";
+  }
+  if ($("head")) $("head").style.left = l + p * z + "px";
+}
+let drag = null;
+$("roll").ondragstart = (e) => {
+  const b = e.target.closest("button[data-clip]");
+  if (!b) return;
+  const track = +b.closest(".lane").dataset.tr,
+    remove = +b.dataset.clip;
+  drag = {
+    track,
+    remove,
+    rev: state.rev,
+    dx: e.clientX - b.getBoundingClientRect().left,
+  };
+  e.dataTransfer.setData("text/plain", "PilotAV lighting clip");
+};
+$("roll").ondragend = () => (drag = null);
+$("roll").ondragover = (e) => {
+  if (drag) e.preventDefault();
+};
+$("roll").ondrop = (e) => {
+  e.preventDefault();
+  const lane = e.target.closest("[data-tr]");
+  if (!lane || !drag || state.rev !== drag.rev) return;
+  const c = current().tracks[drag.track].clips[drag.remove];
+  const start = Math.max(
+    0,
+    Math.round(
+      ((e.clientX -
+        lane.getBoundingClientRect().left -
+        num("labels") -
+        drag.dx) /
+        num("zoom")) *
+        10,
+    ) / 10,
+  );
+  loadClip(c, drag.track, drag.remove);
+  $("track").value = lane.dataset.tr;
+  put({ ...c, start }, !e.ctrlKey);
+  drag = null;
+};
+$("split").onclick = () => {
+  if (!selectedClip || selectedClip.rev !== state.rev)
+    return tell("Select a clip to split", true);
+  const c = current().tracks[selectedClip.track].clips[selectedClip.remove],
+    start = current().position;
+  if (start <= c.start || start >= c.start + c.length)
+    return tell("Seek inside the clip first", true);
+  $("track").value = selectedClip.track;
+  put(
+    {
+      ...c,
+      start,
+      offset: c.offset + (start - c.start),
+      length: c.start + c.length - start,
+    },
+    false,
+  );
+};
+let rangeBuffer;
+$("copyKeys").onclick = () => {
+  rangeBuffer = copyRange(draft().keys, num("fromKey"), num("toKey"));
+  tell(rangeBuffer ? "Keyframes copied" : "No keys in range", !rangeBuffer);
+};
+function pasteKeys(data) {
+  if (selectedClip && selectedClip.rev !== state.rev)
+    return tell("Reselect the clip after changes", true);
+  if (!data) return tell("Choose a valid range first", true);
+  const c = draft();
+  c.keys = pasteRange(c.keys, data, num("fromKey"));
+  loadClip(c, selectedClip?.track ?? num("track"), selectedClip?.remove);
+  tell("Review keys, then apply clip");
+}
+$("pasteKeys").onclick = () => pasteKeys(rangeBuffer);
+$("generate").onclick = () =>
+  pasteKeys(
+    oscillator(val("effect"), num("hz"), num("toKey") - num("fromKey")),
+  );
+$("roll").onclick = (e) => {
+  const lane = e.target.closest(".lane");
+  if (!lane) return;
+  const i = +lane.dataset.tr,
+    clip = e.target.closest("[data-clip]");
+  const time = Math.max(
+    0,
+    Math.round(
+      ((e.clientX - lane.getBoundingClientRect().left - num("labels")) /
+        num("zoom")) *
+        10,
+    ) / 10,
+  );
+  if (lane.classList.contains("ruler")) {
+    const selected = selectedClip,
+      rev = state.rev;
+    return editTime("transport", { mode: "seek", position: time }).then(
+      (ok) => {
+        if (ok && selected?.rev === rev && state.rev === rev + 1)
+          selected.rev = state.rev;
+      },
+    );
+  }
+  if (e.target.tagName === "B") {
+    if (!expanded.delete(i)) expanded.add(i);
+  } else if (clip) {
+    const j = +clip.dataset.clip;
+    loadClip(current().tracks[i].clips[j], i, j);
+  } else {
+    resetClip();
+    $("track").value = i;
+    $("start").value = time;
+  }
+  renderTimeline(true);
+};
+document.addEventListener("keydown", (e) => {
+  if (
+    !online ||
+    $("blind").open ||
+    $("question").open ||
+    $("files").open ||
+    e.target.matches("input,select,textarea")
+  )
+    return;
+  if (e.key === "/") {
+    e.preventDefault();
+    $("cmd").focus();
+  }
+  if (view !== "Timeline") return;
+  const op =
+    e.ctrlKey || e.metaKey
+      ? { c: "copy", v: "paste", z: "undo", y: "redo" }[e.key.toLowerCase()]
+      : e.key === "Delete"
+        ? "delete"
+        : null;
+  if (op) {
+    e.preventDefault();
+    $(op).click();
+  }
+});
+resetClip();
+sync();
+setInterval(() => {
+  if (token) sync();
+}, 250);
