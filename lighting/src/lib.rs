@@ -203,3 +203,4 @@ pub fn level(s: &str) -> Result<f64> {
         .filter(|n| (0.0..=100.).contains(n))
         .ok_or("Expected 0–100 percent".into())
 }
+pub mod automation;
