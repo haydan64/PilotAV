@@ -78,3 +78,11 @@ Use Python 3.11+ and modern Node for developer checks only. The smoke test start
 Windows GNU was tested with Rust 1.90.0. Linux and macOS builds, sustained load, physical fixtures, hardware interoperability and network partitions remain unverified. See [architecture](docs/architecture.md), [format](docs/show-format.md), [licensing](docs/licensing.md) and [known gaps](docs/roadmap.md).
 
 Licensed under the [GNU AGPL v3](LICENSE).
+
+## Magic Sheets
+
+Open **Magic Sheets** and choose **+ New sheet** for a blank canvas, all fixtures or the current channel selection. Use **Edit layout** to add controls, drag them into place, resize with the corner handle and change captions, angles, colors or stacking order. **Touch layout** arranges the same items in a responsive grid during operation. Undo and redo are local to the current editing session. Save the show after editing.
+
+Choose **Done editing** to operate. Click fixtures or groups to select them. Hold Ctrl or Shift or enable Multi-select to combine selections. Use the command line, level buttons or faders to control intensity. Faders send their value on release. Cue and timeline buttons can immediately affect live output. The Disarm control releases lighting and OBS. Export and Import copy individual sheets as JSON between shows with matching channel and group numbers. Verify target mappings before live operation.
+
+To build a separate show copy from an Ion rebuild archive, run `python tools/ion_magic.py source.pilotav rebuild.zip result.pilotav`. Use a new filename and check the copy in sandbox. This reads MagicSheets.json and PaletteLevels.csv, retains object order, approximates symbols and imports groups plus per-channel RGB and white values. Color buttons apply to supported selected channels only. Missing group members are reported and omitted. Focus and effect buttons remain disabled. Color wheel and temperature parameters are skipped. The converter does not read native Eos show files.

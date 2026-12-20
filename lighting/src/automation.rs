@@ -156,6 +156,8 @@ pub struct Show {
     pub manual: Look,
     pub sheets: Map<String, Map<u32, Cue>>,
     pub timelines: Vec<Timeline>,
+    #[serde(default)]
+    pub magic: Vec<magic::Sheet>,
     #[serde(skip)]
     pub calls: Vec<Call>,
 }
@@ -163,6 +165,7 @@ pub type Owners = Map<u32, Map<String, String>>;
 impl Show {
     pub fn validate(&self) -> Result<()> {
         self.patch.validate()?;
+        magic::validate(&self.magic, &self.patch)?;
         for (id, f) in &self.patch.fixtures {
             if self
                 .base
@@ -499,31 +502,37 @@ impl Show {
             _ => return self.patch.select(&lower, selection),
         };
         let ids = self.patch.select(&sel.join(" "), selection)?;
-        let mut controlled = BTreeSet::new();
-        for t in self.timelines.iter().filter(|t| t.playing) {
-            self.visit(t, t.position, 0, &mut |id, p, _| {
-                controlled.insert((id, p.to_string()));
-            });
-        }
         let mut changes = Look::new();
         for &id in &ids {
             let params = match &values {
                 Some(v) => v.clone(),
                 None => self.patch.fixtures[&id].home()?,
             };
+            changes.insert(id, params);
+        }
+        self.apply_manual(changes)?;
+        Ok(ids)
+    }
+    pub fn apply_manual(&mut self, changes: Look) -> Result<()> {
+        let mut controlled = BTreeSet::new();
+        for t in self.timelines.iter().filter(|t| t.playing) {
+            self.visit(t, t.position, 0, &mut |id, p, _| {
+                controlled.insert((id, p.to_string()));
+            });
+        }
+        for (&id, params) in &changes {
             for p in params.keys() {
-                if !self.base[&id].contains_key(p) {
+                if !self.base.get(&id).ok_or("Channel missing")?.contains_key(p) {
                     return Err(format!("Channel {id} has no {p}"));
                 }
                 if controlled.contains(&(id, p.clone())) {
                     return Err("Pause timeline before editing".into());
                 }
             }
-            changes.insert(id, params);
         }
         for (id, values) in changes {
             self.manual.entry(id).or_default().extend(values);
         }
-        Ok(ids)
+        Ok(())
     }
 }

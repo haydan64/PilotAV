@@ -42,13 +42,14 @@ function showPage(name) {
   location.hash = view;
   pages.forEach((id) => ($(id).hidden = id !== view));
   all("nav button").forEach((b) =>
-    b.classList.toggle("on", b.textContent === view),
+    b.classList.toggle("on", b.dataset.page === view),
   );
   if (state) draw(true);
 }
 pages.forEach((id) => {
   const b = document.createElement("button");
-  b.textContent = id;
+  b.dataset.page = id;
+  b.textContent = id === "Magic" ? "Magic Sheets" : id;
   b.onclick = () => showPage(id);
   document.querySelector("nav").append(b);
 });
@@ -120,14 +121,14 @@ async function sync(force = false) {
     reading = false;
   }
 }
-async function send(action) {
+async function send(action, sheet = val("sheet") || "Main") {
   if (!online || busy) return false;
   busy = true;
   try {
     const r = await api("action", {
       rev: action.rev ?? state.rev,
       selection,
-      sheet: val("sheet") || "Main",
+      sheet,
       action,
     });
     selection = r.selection || [];
@@ -449,7 +450,8 @@ function draw(changed, frameChanged = true) {
         }),
     );
   }
-  if (view === "Fixtures") {
+  if (view === "Magic") magic.draw();
+  else if (view === "Fixtures") {
     if (!frameChanged) return;
     const ids = visible();
     $("total").textContent = ids.length + " fixtures";
@@ -1291,6 +1293,7 @@ $("roll").onclick = (e) => {
 document.addEventListener("keydown", (e) => {
   if (
     !online ||
+    $("msCreate").open ||
     $("patchDialog").open ||
     $("blind").open ||
     $("question").open ||
@@ -1314,6 +1317,7 @@ document.addEventListener("keydown", (e) => {
     $(op).click();
   }
 });
+const magic = createMagicSheets();
 resetClip();
 sync();
 setInterval(() => {

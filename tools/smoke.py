@@ -55,6 +55,7 @@ def run(protocol, port, multicast=False):
             request("files", status=403)
             edit("arm", status=403, enable=True)
             edit("obs", status=403, index=0)
+            edit("magic", status=403, layout=dict(name="Test", items=[]))
             key = request("login", dict(user="operator", password="operator-test"))["token"]
             edit("patch", first=21, count=8, fixture=dict(label="Front", profile="RGB", universe=1, address=1))
             request("action", dict(rev=1, action=dict(op="arm", enable=True)), 409)
@@ -74,6 +75,19 @@ def run(protocol, port, multicast=False):
             assert patch["41"]["universe"] == 3 and patch["41"]["address"] == 1
             edit("editPatch", selection=[41, 21], edit=dict(mode="remove"), status=400)
             edit("editPatch", selection=[40, 41], edit=dict(mode="remove"))
+            tile = dict(kind="fixture", id=21, label="", x=4.5, y=10, w=80, h=48, color="#123abc")
+            layout = dict(name="Rig", items=[tile, dict(tile, kind="colorPalette", id=1,
+                                                       levels={"21": dict(red=12.5, blue=100)})])
+            edit("magic", layout=layout)
+            edit("magic", layout=layout, status=400)
+            edit("magic", index=0, layout=dict(name="Rig", items=[dict(tile, id=999)]), status=400)
+            edit("magicColor", index=0, item=1, selection=[21, 22])
+            manual = request("state")["show"]["manual"]
+            assert manual["21"]["red"] == 12.5 and "red" not in manual["22"]
+            # Restore white before checking the existing 75% neutral DMX frame.
+            edit("command", line="21 Set red 100")
+            edit("magic", layout=dict(name="Other", items=[]))
+            edit("magic", index=1, layout=None)
             edit("timeline", name="Act")
             assert request("state")["obs"]["timeline"] is None
             edit("obs", index=0)
@@ -128,6 +142,9 @@ def run(protocol, port, multicast=False):
             edit("new", name="Second")
             edit("open", name="First", backup=False)
             s = request("state")
+            assert len(s["show"]["magic"]) == 1
+            assert s["show"]["magic"][0]["items"][0]["x"] == 4.5
+            assert s["show"]["magic"][0]["items"][1]["levels"]["21"]["red"] == 12.5
             assert s["playing"] == [False] and not s["armed"]
             assert s["show"]["timelines"][0]["position"] > 0
             assert 20 < s["values"]["21"]["intensity"] < 75

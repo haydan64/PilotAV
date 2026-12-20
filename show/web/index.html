@@ -6,12 +6,32 @@
     <title>PilotAV · Show Engine</title>
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/keys.js"></script>
+    <script defer src="/magic.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
     <template id="brand"
       ><strong class="brand"><i></i>Pilot<span>AV</span></strong></template
     >
+    <dialog id="msCreate">
+      <form id="msForm">
+        <h2>New magic sheet</h2>
+        <label
+          >Name<input id="msName" required maxlength="42" autocomplete="off"
+        /></label>
+        <label
+          >Start with<select id="msTemplate">
+            <option value="blank">Blank canvas</option>
+            <option value="patch">All fixtures</option>
+            <option value="selection">Selected fixtures</option>
+          </select></label
+        >
+        <div class="row">
+          <button class="primary">Create</button
+          ><button type="button" id="msCancel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
     <form id="login">
       <div class="logo"></div>
       <h1>Show Engine</h1>
@@ -152,6 +172,132 @@
               </div>
               <div id="params"></div>
             </aside>
+          </div>
+        </section>
+        <section id="Magic" hidden>
+          <div class="bar">
+            <select id="msList" aria-label="Magic sheet"></select>
+            <button id="msNew" class="primary">+ New sheet</button>
+            <button id="msImport">Import</button
+            ><input id="msFile" type="file" accept=".json" hidden />
+            <button id="msExport">Export</button>
+            <span class="space"></span>
+            <select id="msZoom" aria-label="Canvas zoom">
+              <option value="0">Fit width</option>
+              <option value="fit">Fit sheet</option>
+              <option value=".5">50%</option>
+              <option value=".75">75%</option>
+              <option value="1">100%</option>
+              <option value="1.5">150%</option>
+              <option value="2">200%</option>
+            </select>
+            <button id="msEdit">Edit layout</button>
+          </div>
+          <div class="split">
+            <div class="scroll" id="msViewport">
+              <div id="msEmpty">
+                <strong>Magic Sheets</strong>
+                <p>Map the rig, build a cue panel or start with the patch.</p>
+                <button id="msStart" class="primary">Create a sheet</button>
+              </div>
+              <div id="msBounds"><div id="msBoard"></div></div>
+            </div>
+            <aside id="msTools" hidden>
+              <h2>Layout</h2>
+              <div class="row">
+                <button id="msRename">Rename</button
+                ><button id="msCopy">Copy</button
+                ><button id="msDelete">Delete</button>
+              </div>
+              <div class="row">
+                <button id="msUndo">Undo</button
+                ><button id="msRedo">Redo</button
+                ><label
+                  ><input type="checkbox" id="msFlow" /> Touch layout</label
+                >
+              </div>
+              <h2>Add control</h2>
+              <select id="msKind" aria-label="Control type">
+                <option value="fixture">Fixture</option>
+                <option value="group">Group</option>
+                <option value="fader">Fixture fader</option>
+                <option value="groupFader">Group fader</option>
+                <option value="level">Set selected level</option>
+                <option value="release">Release selection</option>
+                <option value="cue">Go to cue</option>
+                <option value="timeline">Timeline transport</option>
+                <option value="status">Output status</option>
+                <option value="disarm">Disarm all</option>
+                <option value="label">Text label</option>
+                <option value="box">Rectangle</option>
+                <option value="circle">Ellipse</option>
+              </select>
+              <select id="msTarget" aria-label="Control target"></select>
+              <select id="msMode" aria-label="Timeline action" hidden>
+                <option value="play">Play</option>
+                <option value="pause">Pause</option>
+                <option value="stop">Stop</option>
+                <option value="next">Next cue</option>
+              </select>
+              <label id="msLevelRow" hidden
+                >Level (%)<input
+                  id="msLevel"
+                  type="number"
+                  min="0"
+                  max="100"
+                  value="100"
+              /></label>
+              <div class="row">
+                <button class="primary" id="msAdd">+ Add</button
+                ><button id="msBatch">+ Selected channels</button>
+              </div>
+              <div id="msInspector" hidden>
+                <h2 id="msHeading">Object</h2>
+                <label
+                  >Caption<input
+                    id="msLabel"
+                    maxlength="80"
+                    placeholder="Automatic"
+                /></label>
+                <div id="msGeometry">
+                  <label>X<input id="msX" type="number" min="0" /></label
+                  ><label>Y<input id="msY" type="number" min="0" /></label>
+                  <label>Width<input id="msW" type="number" min="32" /></label
+                  ><label>Height<input id="msH" type="number" min="24" /></label
+                  ><label
+                    >Angle °<input
+                      id="msAngle"
+                      type="number"
+                      min="-360"
+                      max="360"
+                  /></label>
+                </div>
+                <div class="row">
+                  <input
+                    type="color"
+                    id="msColor"
+                    aria-label="Accent color"
+                  /><button id="msBack">To back</button
+                  ><button id="msFront">To front</button>
+                </div>
+                <div class="row">
+                  <button id="msDuplicate">Duplicate</button
+                  ><button id="msRemove">Remove</button>
+                </div>
+              </div>
+              <small
+                >Drag to move or resize from the corner. Layout edits update
+                this show. Save the show to keep them.</small
+              >
+            </aside>
+          </div>
+          <div class="bar" id="msRun">
+            <label><input id="msMulti" type="checkbox" /> Multi-select</label>
+            <button id="msClear">Clear selection</button>
+            <button data-cmd="Full">Full</button
+            ><button data-cmd="Out">Out</button
+            ><button data-cmd="Release">Release</button>
+            <small id="msHint"></small>
           </div>
         </section>
         <section id="Cues" hidden>

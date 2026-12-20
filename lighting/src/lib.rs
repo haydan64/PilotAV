@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap as Map, BTreeSet};
+pub mod magic;
 pub mod output;
 pub mod patch_edit;
 pub type Result<T> = std::result::Result<T, String>;

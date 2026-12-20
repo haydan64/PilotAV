@@ -220,6 +220,14 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Action {
+    MagicColor {
+        index: usize,
+        item: usize,
+    },
+    Magic {
+        index: Option<usize>,
+        layout: Option<magic::Sheet>,
+    },
     EditPatch {
         edit: patch_edit::PatchEdit,
     },
@@ -310,6 +318,32 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
         return Err("Selection changed".into());
     }
     match &r.action {
+        MagicColor { index, item } => {
+            let Some(magic::Control::ColorPalette { levels, .. }) = s
+                .magic
+                .get(*index)
+                .and_then(|sheet| sheet.items.get(*item))
+                .map(|i| &i.control)
+            else {
+                return Err("Palette missing".into());
+            };
+            let changes: Look = ids
+                .iter()
+                .filter_map(|id| levels.get(id).map(|p| (*id, p.clone())))
+                .collect();
+            if changes.is_empty() {
+                return Err("Select channels covered by this color palette".into());
+            }
+            s.apply_manual(changes)?;
+        }
+        Magic { index, layout } => match (index, layout) {
+            (None, Some(sheet)) => s.magic.push(sheet.clone()),
+            (Some(i), Some(sheet)) if *i < s.magic.len() => s.magic[*i] = sheet.clone(),
+            (Some(i), None) if *i < s.magic.len() => {
+                s.magic.remove(*i);
+            }
+            _ => return Err("Magic sheet missing".into()),
+        },
         EditPatch { edit } => return s.edit_patch(ids, edit),
         Patch {
             first,
@@ -797,6 +831,15 @@ async fn main() {
                 (
                     [("content-type", "text/javascript")],
                     include_str!("../web/keys.js"),
+                )
+            }),
+        )
+        .route(
+            "/magic.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/magic.js"),
                 )
             }),
         )
