@@ -45,8 +45,10 @@ pub struct Effect {
 impl Effect {
     pub fn channels(&self) -> Vec<&str> {
         match self.preset.as_str() {
-            "Rainbow" | "Color sweep" => vec!["red", "green", "blue"],
-            "Circle" => vec!["pan", "tilt"],
+            "Rainbow" | "Color sweep" | "Sunset" | "Aurora" => vec!["red", "green", "blue"],
+            "White bloom" => vec!["red", "green", "blue", "white"],
+            "Circle" | "Figure eight" | "Diagonal sweep" => vec!["pan", "tilt"],
+            "Lens breathe" | "Zoom counterfocus" => vec!["zoom", "focus"],
             "Pan sweep" => vec!["pan"],
             "Tilt sweep" => vec!["tilt"],
             "Pulse" | "Strobe" | "Sine" | "Triangle" | "Sawtooth" | "Chase" | "Flicker" => {
@@ -69,7 +71,13 @@ impl Effect {
                     (((u - i as f64 / 3.).rem_euclid(1.) * 6. - 3.).abs() - 1.).clamp(0., 1.)
                 }
                 "Color sweep" => [wave(u), 0., 1. - wave(u)][i],
+                "Sunset" => [1., 0.15 + 0.45 * wave(u), 0.35 * (1. - wave(u))][i],
+                "Aurora" => [0.35 * wave(u), wave(u + 0.25), 1. - 0.5 * wave(u)][i],
+                "White bloom" => [wave(u), 0.6 * wave(u), 0.25 * wave(u), wave(u).powi(4)][i],
                 "Circle" => wave(u + i as f64 / 4.),
+                "Figure eight" => [wave(u), wave(2. * u + 0.25)][i],
+                "Diagonal sweep" | "Zoom counterfocus" => [wave(u), 1. - wave(u)][i],
+                "Lens breathe" => [wave(u), 0.25 + 0.5 * wave(u)][i],
                 "Chase" => f64::from(u < 0.25),
                 "Strobe" => f64::from(u < 0.5),
                 "Pulse" => wave(u).powi(3),
@@ -1016,5 +1024,44 @@ impl Show {
             self.manual.entry(id).or_default().extend(values);
         }
         Ok(())
+    }
+}
+
+#[test]
+fn merged_brush_quarter_cycle() {
+    for (preset, expected) in [
+        ("Sunset", &["red", "green", "blue"][..]),
+        ("Aurora", &["red", "green", "blue"]),
+        ("White bloom", &["red", "green", "blue", "white"]),
+        ("Figure eight", &["pan", "tilt"]),
+        ("Diagonal sweep", &["pan", "tilt"]),
+        ("Lens breathe", &["zoom", "focus"]),
+        ("Zoom counterfocus", &["zoom", "focus"]),
+    ] {
+        let fx = Effect {
+            preset: preset.into(),
+            param: expected.join("/"),
+            low: 10.,
+            high: 90.,
+            frequency: 0.5,
+            phase: 0.,
+            start: 2.,
+            length: Some(3.),
+        };
+        assert_eq!(fx.channels(), expected);
+        let mut out = Values::new();
+        fx.evaluate(2.5, &mut out);
+        let levels: &[f64] = match preset {
+            "Sunset" => &[90., 40., 24.],
+            "Aurora" => &[24., 90., 70.],
+            "White bloom" => &[50., 34., 20., 15.],
+            _ => &[50., 50.],
+        };
+        for (key, level) in expected.iter().zip(levels) {
+            assert!((out[*key] - level).abs() < 1e-8, "{preset} {key}");
+        }
+        out.clear();
+        fx.evaluate(5., &mut out);
+        assert!(out.is_empty());
     }
 }

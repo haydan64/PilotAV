@@ -41,3 +41,28 @@ test("strobe preview repeats once per second", () => {
     [85, 10, 85],
   );
 });
+
+test("merged effects follow supported channels and match engine levels", () => {
+  const rgbw = ["red", "green", "blue", "white"];
+  const movement = ["pan", "tilt"];
+  const lens = ["zoom", "focus"];
+  for (const [preset, members, levels] of [
+    ["Sunset", rgbw, [90, 40, 24]],
+    ["Aurora", rgbw, [24, 90, 70]],
+    ["White bloom", rgbw, [50, 34, 20, 15]],
+    ["Figure eight", movement, [50, 50]],
+    ["Diagonal sweep", movement, [50, 50]],
+    ["Lens breathe", lens, [50, 50]],
+    ["Zoom counterfocus", lens, [50, 50]],
+  ]) {
+    const clip = brushClip(0, 3, { ...settings, members, preset, high: 90 });
+    const result = effectValues(clip.effects[0], 0.25);
+    assert.deepEqual(Object.keys(result), members.slice(0, levels.length));
+    assert.deepEqual(Object.values(result).map(Math.round), levels);
+  }
+  const pulse = brushClip(0, 3, { ...settings, members: rgbw, preset: "Pulse" });
+  assert.deepEqual(pulse.effects.map((fx) => fx.param), rgbw);
+  assert.throws(() => brushClip(0, 3, {
+    ...settings, members: movement, preset: "White bloom",
+  }), /needs red/);
+});

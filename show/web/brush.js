@@ -1,4 +1,15 @@
 "use strict";
+const effectGroups = {
+  "Single parameter / merged row": [
+    "Pulse", "Strobe", "Sine", "Triangle", "Sawtooth", "Chase", "Flicker",
+  ],
+  Color: ["Rainbow", "Color sweep", "Sunset", "Aurora", "White bloom"],
+  "Pan / Tilt": ["Pan sweep", "Tilt sweep", "Circle", "Figure eight", "Diagonal sweep"],
+  "Zoom / Focus": ["Lens breathe", "Zoom counterfocus"],
+};
+function automaticEffect(name) {
+  return Object.values(effectGroups).slice(1).some((names) => names.includes(name));
+}
 const brushLibrary = {
   key: {
     "Fade in": [0, 1],
@@ -11,26 +22,15 @@ const brushLibrary = {
     "Snap on": [0, 1, 1],
     Steps: [0, 0.25, 0.5, 0.75, 1],
   },
-  effect: [
-    "Pulse",
-    "Strobe",
-    "Sine",
-    "Triangle",
-    "Sawtooth",
-    "Chase",
-    "Flicker",
-    "Rainbow",
-    "Color sweep",
-    "Pan sweep",
-    "Tilt sweep",
-    "Circle",
-  ],
+  effect: Object.values(effectGroups).flat(),
 };
 function brushClip(start, length, settings) {
   const { preset, low, high, frequency, phase, spread } = settings;
   const effect = settings.tool === "effect",
     keys = Object.create(null);
-  const param = settings.param.trim().toLowerCase();
+  const members = settings.members;
+  const automatic = effect && automaticEffect(preset);
+  const param = members?.[0] || (automatic ? "auto" : settings.param.trim().toLowerCase());
   if (!/^[a-z][a-z0-9_]*$/.test(param)) throw Error("Enter a parameter");
   if (!(length > 0 && low >= 0 && high <= 100 && high >= low))
     throw Error("Check range and levels");
@@ -60,13 +60,17 @@ function brushClip(start, length, settings) {
     );
   } else {
     if (!brushLibrary.effect.includes(preset)) throw Error("Unknown effect");
-    return {
-      start,
-      length,
-      offset: 0,
-      keys,
-      effects: [{ preset, param, frequency, phase, low, high, start: 0 }],
-    };
+    const fx = { preset, param, frequency, phase, low, high, start: 0 };
+    if (automatic) {
+      const channels = Object.keys(effectValues(fx, 0));
+      if (members && channels.some((k) => !members.includes(k)))
+        throw Error(preset + " needs " + channels.join(" / "));
+      fx.param = channels.join("/");
+    }
+    const effects = members && !automatic
+      ? members.map((param) => ({ ...fx, param }))
+      : [fx];
+    return { start, length, offset: 0, keys, effects };
   }
   return { start, length, offset: 0, keys };
 }
@@ -91,6 +95,27 @@ function effectValues(f, time) {
       break;
     case "Color sweep":
       parts = { red: wave(u), green: 0, blue: 1 - wave(u) };
+      break;
+    case "Sunset":
+      parts = { red: 1, green: 0.15 + 0.45 * wave(u), blue: 0.35 * (1 - wave(u)) };
+      break;
+    case "Aurora":
+      parts = { red: 0.35 * wave(u), green: wave(u + 0.25), blue: 1 - 0.5 * wave(u) };
+      break;
+    case "White bloom":
+      parts = { red: wave(u), green: 0.6 * wave(u), blue: 0.25 * wave(u), white: wave(u) ** 4 };
+      break;
+    case "Figure eight":
+      parts = { pan: wave(u), tilt: wave(2 * u + 0.25) };
+      break;
+    case "Diagonal sweep":
+      parts = { pan: wave(u), tilt: 1 - wave(u) };
+      break;
+    case "Lens breathe":
+      parts = { zoom: wave(u), focus: 0.25 + 0.5 * wave(u) };
+      break;
+    case "Zoom counterfocus":
+      parts = { zoom: wave(u), focus: 1 - wave(u) };
       break;
     case "Circle":
       parts = { pan: wave(u), tilt: wave(u + 0.25) };
@@ -134,14 +159,7 @@ function installBrushes() {
     info.textContent = "Drag across a lighting track";
   }
   function settings() {
-    const automatic = [
-      "Rainbow",
-      "Color sweep",
-      "Pan sweep",
-      "Tilt sweep",
-      "Circle",
-    ].includes(preset.value);
-    $("brushParam").disabled = automatic;
+    $("brushParam").disabled = automaticEffect(preset.value);
     $("brushSpread").value = preset.value === "Chase" ? 360 : 0;
     if (preset.value === "Strobe") $("brushHz").value = 1;
     reset();
@@ -163,14 +181,18 @@ function installBrushes() {
         : "Drag edges to trim · Expand ▸ to edit keys · Higher tracks win";
     roll.classList.toggle("painting", active);
     for (const node of all(".effectSetting")) node.hidden = !effect;
-    preset.replaceChildren(
-      ...(transition
-        ? ["Linear", "Smooth", "Remove"]
-        : effect
-          ? brushLibrary.effect
-          : Object.keys(brushLibrary.key)
-      ).map((name) => new Option(name, name)),
-    );
+    preset.replaceChildren();
+    if (effect) {
+      for (const [label, names] of Object.entries(effectGroups)) {
+        const group = document.createElement("optgroup");
+        group.label = label;
+        group.append(...names.map((name) => new Option(name, name)));
+        preset.append(group);
+      }
+    } else {
+      const names = transition ? ["Linear", "Smooth", "Remove"] : Object.keys(brushLibrary.key);
+      preset.append(...names.map((name) => new Option(name, name)));
+    }
     if (active) {
       const names = new Set(
         Object.values(state.values).flatMap((v) => Object.keys(v)),
@@ -213,7 +235,8 @@ function installBrushes() {
     if (
       !roll.classList.contains("painting") ||
       !lane ||
-      lane.matches(".compact, [data-group]") ||
+      (lane.matches(".compact, [data-group]") &&
+        !(lane.hasAttribute("data-group") && tool.value === "effect")) ||
       e.target.closest("b") ||
       state.user !== "operator"
     )
@@ -293,6 +316,7 @@ function installBrushes() {
       tool: tool.value,
       preset: preset.value,
       param: lane.dataset.param || val("brushParam"),
+      members: lane.dataset.group?.split(","),
       low: num("brushMin"),
       high: num("brushMax"),
       frequency: num("brushHz"),
@@ -302,8 +326,13 @@ function installBrushes() {
     const clip = brushClip(start, length, settings);
     const width = length * num("zoom");
     const fx = clip.effects?.[0];
-    const lines = Object.entries(fx ? effectValues(fx, 0) : clip.keys).map(
-      ([name, keys]) => {
+    const curves = fx
+      ? clip.effects.flatMap((effect) =>
+          Object.keys(effectValues(effect, 0)).map((name) => [name, null, effect]),
+        )
+      : Object.entries(clip.keys);
+    const lines = curves.map(
+      ([name, keys, effect]) => {
         const pts = [];
         const samples = Math.max(48, Math.min(400, Math.ceil(width)));
         for (let i = 0; i <= samples; i++) {
@@ -312,17 +341,11 @@ function installBrushes() {
             (i / samples) * 100 +
               "," +
               (46 -
-                (fx ? effectValues(fx, time)[name] : interpolate(keys, time)) *
+                (effect ? effectValues(effect, time)[name] : interpolate(keys, time)) *
                   0.42),
           );
         }
-        const color =
-          {
-            red: "#ff9587",
-            green: "#84ff9b",
-            blue: "#89c2ff",
-            tilt: "#ffd082",
-          }[name] || "#eafaff";
+        const color = curveColors[name] || "#eafaff";
         return (
           '<polyline fill="none" stroke="' +
           color +
@@ -412,6 +435,8 @@ function installBrushes() {
       resetClip();
       if (!action.spread && action.op === "brush" && !expanded.has(s.track))
         expanded.set(s.track, new Map());
+      if (!action.spread && s.lane.dataset.group)
+        expanded.get(s.track)?.set(s.lane.dataset.row, "open");
       renderTimeline(true);
       info.textContent = "Stroke applied · Undo to revert";
     }

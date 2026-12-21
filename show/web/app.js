@@ -2947,7 +2947,7 @@ function parameterLanes(i, tr, lane, l, z) {
       `<button class="paramLabel" aria-expanded="${mode !== "closed"}" title="${esc(title)}">${mode === "closed" ? "▸" : "▾"} ${label}</button>${split}`,
       "sub" + (open ? "" : " compact") + (child ? " child" : ""),
       `data-tr="${i}" data-row="${esc(name)}" data-mode="${mode}"` +
-        (group ? " data-group" : open ? ` data-param="${esc(name)}"` : ""),
+        (group ? ` data-group="${members.join(",")}"` : open ? ` data-param="${esc(name)}"` : ""),
     );
     if (open) tr.clips.forEach((c, j) => {
       const curves = members.map((k) => graph(c, k, z, group ? curveColors[k] : null)).join("");
