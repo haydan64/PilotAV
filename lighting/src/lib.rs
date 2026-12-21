@@ -107,7 +107,7 @@ pub struct Locate {
     pub open: Option<u8>,
 }
 impl Locate {
-    pub fn flash(self, custom: Option<u8>) -> Result<Values> {
+    pub fn levels(self, custom: Option<u8>) -> Result<Values> {
         let mut v = Values::from([("intensity".into(), 100.)]);
         if self.shutter {
             let byte = self

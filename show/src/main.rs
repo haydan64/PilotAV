@@ -34,11 +34,9 @@ fn token() -> String {
     format!("{:032x}", u128::from_be_bytes(random_bytes()))
 }
 const PERIOD: Duration = Duration::from_millis(25);
-struct Flash {
+struct ActiveLocate {
     id: u32,
-    start: Instant,
     levels: Values,
-    bright: bool,
 }
 struct Frame {
     values: Look,
@@ -59,18 +57,11 @@ impl Desk {
                 self.generation += 1;
                 let (mut values, mut owners) = self.show.evaluate();
                 // Overlay only the output frame. Recording and saving still use the show.
-                if let Some(flash) = &self.flash {
-                    let v = values.get_mut(&flash.id).expect("patched fixture");
-                    let labels = owners.entry(flash.id).or_default();
-                    for (name, level) in &flash.levels {
-                        v.insert(
-                            name.clone(),
-                            if name == "intensity" && !flash.bright {
-                                0.
-                            } else {
-                                *level
-                            },
-                        );
+                if let Some(locate) = &self.locate {
+                    let v = values.get_mut(&locate.id).expect("patched fixture");
+                    let labels = owners.entry(locate.id).or_default();
+                    for (name, level) in &locate.levels {
+                        v.insert(name.clone(), *level);
                         labels.insert(name.clone(), "Locate".into());
                     }
                 }
@@ -90,16 +81,6 @@ impl Desk {
         if dt >= PERIOD * 2 {
             self.timing.late += 1;
         }
-        if let Some(flash) = &mut self.flash {
-            let elapsed = flash.start.elapsed();
-            if elapsed >= Duration::from_millis(900) {
-                self.flash = None;
-                self.cache = None;
-            } else if !flash.bright && elapsed >= Duration::from_millis(200) {
-                flash.bright = true;
-                self.cache = None;
-            }
-        }
         if self.show.advancing() {
             self.show.tick_with_media(
                 dt.as_secs_f64(),
@@ -115,7 +96,7 @@ impl Desk {
 struct Desk {
     generation: u64,
     cache: Option<Arc<Frame>>,
-    flash: Option<Flash>,
+    locate: Option<ActiveLocate>,
     timing: Timing,
     show: Show,
     name: String,
@@ -224,7 +205,7 @@ async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
         .collect();
     let mut data = json!({
         "obs":d.obs,"user":user, "name":d.name, "rev":d.rev, "armed":d.armed, "status":d.status,
-        "locating":d.flash.as_ref().map(|f|f.id),
+        "locating":d.locate.as_ref().map(|f|f.id),
         "frames":d.frames, "last":d.last, "generation":d.generation, "timing":d.timing,
         "playing":playing, "positions":positions, "calls":calls,
         "destination":a.network.dest.label(), "interface":a.network.interface,
@@ -409,6 +390,7 @@ enum Action {
     Redo,
     Locate {
         id: u32,
+        enable: bool,
         open: Option<u8>,
     },
     Arm {
@@ -822,7 +804,18 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 .transpose()?;
             d.obs.select(name);
         }
-        Locate { id, open } => {
+        Locate {
+            id, enable: false, ..
+        } => {
+            if d.locate.as_ref().is_some_and(|active| active.id == *id) {
+                d.locate = None;
+            }
+        }
+        Locate {
+            id,
+            open,
+            enable: true,
+        } => {
             let f = d
                 .show
                 .patch
@@ -832,7 +825,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             let profile = f
                 .locate()
                 .ok_or_else(|| bad("Locate requires a patched light".into()))?;
-            let mut levels = profile.flash(*open).map_err(bad)?;
+            let mut levels = profile.levels(*open).map_err(bad)?;
             for param in f.slots().map_err(bad)? {
                 match param {
                     "red" | "green" | "blue" | "white" | "amber" => {
@@ -844,12 +837,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                     _ => {}
                 }
             }
-            d.flash = Some(Flash {
-                id: *id,
-                start: Instant::now(),
-                levels,
-                bright: false,
-            });
+            d.locate = Some(ActiveLocate { id: *id, levels });
         }
         Arm { enable } => {
             if *enable
@@ -991,7 +979,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
         r.action,
         Arm { .. } | New { .. } | Open { .. } | Patch { .. } | EditPatch { .. } | Map { .. }
     ) {
-        d.flash = None;
+        d.locate = None;
     }
     if let Some(name) = &d.obs.timeline {
         match d
@@ -1205,7 +1193,7 @@ async fn main() {
             rev: 1,
             generation: 0,
             cache: None,
-            flash: None,
+            locate: None,
             timing: Timing::default(),
             armed: false,
             obs,

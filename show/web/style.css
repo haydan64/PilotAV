@@ -241,6 +241,12 @@ tr.on {
   background: #273d48;
   box-shadow: inset 3px 0 var(--accent);
 }
+#releaseLocate,
+#fixtures [data-locate][aria-pressed="true"] {
+  background: var(--amber);
+  color: #151515;
+  white-space: nowrap;
+}
 #fixtures [data-locate] {
   min-width: 76px;
   padding: 3px 7px;

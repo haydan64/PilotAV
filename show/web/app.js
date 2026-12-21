@@ -659,7 +659,13 @@ $("all").onclick = () => {
   selection = visible();
   pickedFixtures();
 };
+function releaseLocate() {
+  if (state.locating)
+    return send({ op: "locate", id: state.locating, enable: false });
+}
+$("releaseLocate").onclick = releaseLocate;
 function locateFixture(id, configure) {
+  if (state.locating === id && !configure) return releaseLocate();
   const f = state.show.patch.fixtures[id],
     profile = state.locateProfiles[id];
   if (!profile) return;
@@ -683,7 +689,7 @@ function locateFixture(id, configure) {
     }
     open = Number(stored);
   }
-  return send({ op: "locate", id, open, rev });
+  return send({ op: "locate", id, open, rev, enable: true });
 }
 $("fixtures").onclick = (e) => {
   const n = Number(e.target.closest("tr")?.dataset.id);
@@ -714,6 +720,12 @@ function draw(changed, frameChanged = true) {
     : armed
       ? "● LIVE"
       : "◆ SANDBOX";
+  const release = $("releaseLocate");
+  release.hidden = !state.locating;
+  release.disabled = user !== "operator";
+  if (state.locating)
+    release.textContent =
+      (release.disabled ? "Locating Ch " : "End Locate · Ch ") + state.locating;
   $("mode").className = armed || obsActive ? "live" : "";
   $("manage").disabled = armed || !selection.length || user !== "operator";
   updateSelectionLabels();
@@ -783,17 +795,22 @@ function draw(changed, frameChanged = true) {
             ? '<button type="button" data-locate aria-label="Locate channel ' +
               n +
               '" title="' +
-              (armed
-                ? "Flash this light once at full"
-                : "Preview one flash in sandbox") +
+              (state.locating === n
+                ? "Release to current levels"
+                : armed
+                  ? "Hold this light at full until released"
+                  : "Hold preview in sandbox") +
               (state.locateProfiles[n].shutter &&
               state.locateProfiles[n].open == null
                 ? " · Shift-click to set shutter"
                 : "") +
               '" ' +
-              (user !== "operator" || state.locating === n ? "disabled" : "") +
+              'aria-pressed="' +
+              (state.locating === n) +
+              '" ' +
+              (user !== "operator" ? "disabled" : "") +
               ">" +
-              (state.locating === n ? "Locating…" : "Locate") +
+              (state.locating === n ? "End Locate" : "Locate") +
               "</button>"
             : "—") +
           "</td></tr>"

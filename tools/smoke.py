@@ -55,7 +55,7 @@ def run(protocol, port, multicast=False):
             request("files", status=403)
             edit("arm", status=403, enable=True)
             edit("obs", status=403, index=0)
-            edit("locate", status=403, id=21)
+            edit("locate", enable=True, status=403, id=21)
             request("obs/scenes",status=403)
             request("obs/sources", dict(scene="Intro"), status=403)
             edit("magic", status=403, layout=dict(name="Test", items=[]))
@@ -66,13 +66,22 @@ def run(protocol, port, multicast=False):
             edit("command", line="Group 1 At 75")
             if protocol=="sacn" and not multicast:
                 before=request("state")
-                edit("locate", id=21)
+                edit("locate", enable=True, id=21)
                 time.sleep(.3)
                 flash=request("state")
                 assert flash["locating"]==21 and flash["dmx"]["1"][:6]==[255]*3+[191]*3
                 assert flash["show"]==before["show"] and not flash["armed"]
                 edit("command", line="21 At 30")
-                time.sleep(.7)
+                time.sleep(.85)
+                held=request("state")
+                assert held["locating"]==21 and held["values"]["21"]["intensity"]==100
+                edit("locate", enable=True, id=22)
+                edit("locate", enable=False, id=21)
+                assert request("state")["locating"]==22
+                edit("locate", enable=False, id=22)
+                assert request("state")["locating"] is None
+                edit("locate", enable=True, id=21)
+                edit("arm",enable=False)
                 after=request("state")
                 assert after["locating"] is None and after["values"]["21"]["intensity"]==30
                 edit("command", line="21 At 75")
