@@ -1466,7 +1466,7 @@ function renderTimeline(changed) {
   const main = state.mainIndex === index();
   $("clock").disabled = !main;
   $("clock").title = main
-    ? "Go to timecode · 30 fps"
+    ? "Go to timecode · 30 fps · Main clock continues past the last clip"
     : "Private clock · Embedded copies follow their parent";
   $("master").disabled = main || !t || state.user !== "operator";
   $("master").textContent = main ? "Main · 30 fps" : "Set main";
@@ -1483,6 +1483,15 @@ function renderTimeline(changed) {
     $("track").replaceChildren();
     return;
   }
+  // Keep the main ruler usable past the last programmed event. Grow in
+  // chunks between gestures so playback doesn't rebuild tracks every tick.
+  if (
+    main &&
+    !changed &&
+    p + 10 >= Number(box.dataset.horizon) &&
+    !box.querySelector(":active")
+  )
+    changed = true;
   if (changed) {
     const old = num("track");
     $("track").innerHTML = t.tracks
@@ -1500,7 +1509,7 @@ function renderTimeline(changed) {
     box.style.setProperty("--labels", l + "px");
     let duration = Math.max(
       60,
-      p + 10,
+      p + (main ? 60 : 10),
       (t.markers.at(-1)?.time ?? 0) + 10,
       t.obs_track
         ? (t.obs_track.clips?.at(-1)?.start ?? t.obs_track.start) +
@@ -1511,6 +1520,7 @@ function renderTimeline(changed) {
     for (const tr of t.tracks)
       for (const c of tr.clips)
         duration = Math.max(duration, c.start + c.length + 10);
+    box.dataset.horizon = String(duration);
     const width = Math.min(16000000, l + duration * z);
     const lane = (label, cls = "", attr = "") =>
       '<div class="lane ' +

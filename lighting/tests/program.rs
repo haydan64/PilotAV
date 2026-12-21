@@ -175,6 +175,75 @@ fn trim_overwrite_priority() {
     assert!(s.evaluate().1.is_empty());
 }
 #[test]
+fn master_clock_outlives_lighting_and_unlinked_obs() {
+    let mut s = rig();
+    s.timelines.push(Timeline {
+        name: "main".into(),
+        playing: true,
+        tracks: vec![Track {
+            target: "21".into(),
+            clips: vec![clip(0.05, 8.35, 100.)],
+        }],
+        obs_track: Some(ObsTrack {
+            start: 0.,
+            clips: vec![SceneClip {
+                start: 9.45,
+                scene: "Intro".into(),
+                sources: vec![],
+            }],
+        }),
+        ..Default::default()
+    });
+    s.tick(8.);
+    assert!(s.evaluate().1.contains_key(&21));
+    s.tick(0.4);
+    assert!(s.timelines[0].playing);
+    assert!(s.evaluate().1.is_empty());
+    s.tick(2.);
+    assert_eq!(s.timelines[0].position, 10.4);
+    assert!(s.timelines[0].playing);
+    s.timelines.push(Timeline {
+        name: "New master".into(),
+        playing: true,
+        master: true,
+        ..Default::default()
+    });
+    s.tick(120.);
+    assert!(!s.timelines[0].playing);
+    assert!(s.timelines[1].playing);
+    assert_eq!(s.timelines[1].position, 120.);
+}
+#[test]
+fn master_respects_holds_and_final_loop() {
+    let mut t = Timeline {
+        master: true,
+        playing: true,
+        markers: vec![Marker {
+            name: "Hold".into(),
+            time: 2.,
+            number: 1.,
+            pause: true,
+            repeat: true,
+        }],
+        tracks: vec![Track {
+            target: "21".into(),
+            clips: vec![clip(0., 5., 100.)],
+        }],
+        ..Default::default()
+    };
+    t.advance(10., false);
+    assert!(!t.playing);
+    assert_eq!(t.position, 2.);
+    t.advance(0., true);
+    t.advance(4., false);
+    assert!(t.playing);
+    assert_eq!(t.position, 3.);
+    t.markers[0].repeat = false;
+    t.advance(30., false);
+    assert_eq!(t.position, 33.);
+    assert!(t.playing);
+}
+#[test]
 fn marker_pause_loop_next() {
     let mut t = Timeline {
         playing: true,
@@ -364,6 +433,12 @@ fn obs_track_extends_empty_timeline_by_start_and_duration() {
         playing: true,
         ..Default::default()
     });
+    // A separately playing child still stops after its media.
+    s.timelines.push(Timeline {
+        name: "Main".into(),
+        master: true,
+        ..Default::default()
+    });
     s.tick_with_media(4., Some(("Video", 3.)));
     assert!(s.timelines[0].playing);
     s.tick_with_media(2., Some(("Video", 3.)));
@@ -454,8 +529,8 @@ fn early_video_end_does_not_skip_later_scene() {
     assert_eq!(s.timelines[0].position, 16.);
     assert!(s.timelines[0].playing);
     s.tick_with_media(7., Some(("Program", 5.)));
-    assert_eq!(s.timelines[0].position, 21.);
-    assert!(!s.timelines[0].playing);
+    assert_eq!(s.timelines[0].position, 23.);
+    assert!(s.timelines[0].playing);
 }
 
 #[test]

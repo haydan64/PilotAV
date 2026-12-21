@@ -257,6 +257,13 @@ def run(protocol, port, multicast=False):
             edit("undo")
             edit("timecode", index=0, frame=30)
             assert request("state")["positions"][0] == 1
+            edit("timecode", index=0, frame=3600)
+            edit("transport", index=0, mode="play")
+            time.sleep(.15)
+            beyond=request("state")
+            assert beyond["playing"][0] and beyond["positions"][0]>120
+            edit("transport",index=0,mode="pause")
+            assert not request("state")["playing"][0]
             edit("timecode", index=0, frame=0)
             stroke = dict(start=1, length=2, offset=0, keys={
                 "red": [dict(time=0, value=0, curve="Linear"), dict(time=3, value=100, curve="Linear")]})

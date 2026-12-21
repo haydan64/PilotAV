@@ -350,9 +350,9 @@ pub struct Timeline {
 }
 impl Timeline {
     pub fn advance(&mut self, dt: f64, next: bool) {
-        self.advance_to(dt, next, 0.);
+        self.advance_to(dt, next, 0., self.master);
     }
-    fn advance_to(&mut self, dt: f64, next: bool, media_end: f64) {
+    fn advance_to(&mut self, dt: f64, next: bool, media_end: f64, main: bool) {
         let i = self.markers.partition_point(|m| m.time <= self.position);
         if next {
             // At a hold, GO starts this cue's segment instead of skipping it.
@@ -389,6 +389,11 @@ impl Timeline {
             if i > 0 && self.markers[i - 1].repeat && boundary > self.markers[i - 1].time {
                 let start = self.markers[i - 1].time;
                 self.position = start + (target - boundary) % (boundary - start);
+                break;
+            } else if main && i == self.markers.len() {
+                // Content bounds release fixture ownership, never the master clock.
+                // A configured final-segment loop above still uses the finite end.
+                self.position = target;
                 break;
             } else if i == self.markers.len() || self.markers[i].pause {
                 self.position = boundary;
@@ -746,7 +751,10 @@ impl Show {
         for call in &mut self.calls {
             call.elapsed += dt
         }
-        for t in &mut self.timelines {
+        // Legacy shows can have an implicit master. Resolve it before borrowing
+        // the timelines mutably, just as the timecode transport does.
+        let main = self.main_index();
+        for (index, t) in self.timelines.iter_mut().enumerate() {
             let end = media
                 .filter(|(name, _)| {
                     *name == t.name && t.obs_track.as_ref().is_some_and(|o| !o.clips.is_empty())
@@ -769,7 +777,7 @@ impl Show {
                         .max(t.position)
                     }
                 });
-            t.advance_to(dt, false, end)
+            t.advance_to(dt, false, end, main == Some(index))
         }
     }
     pub fn go(&mut self, sheet: &str, n: u32) -> Result<()> {
