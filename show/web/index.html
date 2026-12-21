@@ -396,8 +396,10 @@
           <div id="transport" class="bar">
             <select id="timeline"></select
             ><button id="addTime">+ Timeline</button
-            ><button id="raise">Raise to top</button
-            ><strong id="clock">00:00.000</strong
+            ><button id="raise" title="Highest playback priority">Raise</button
+            ><button id="master" title="Choose the main timecode timeline">
+              Set main</button
+            ><button id="clock">00:00:00:00</button
             ><button data-mode="stop">■</button
             ><button data-mode="play" class="primary">▶ Play</button
             ><button data-mode="pause">Ⅱ</button
@@ -412,6 +414,7 @@
               title="One shared track for all selected fixtures"
             >
               + Shared track</button
+            ><button id="embed">+ Embed timeline</button
             ><button id="marker">+ Cue marker</button
             ><span class="space"></span>Zoom<input
               id="zoom"
@@ -439,6 +442,9 @@
               </button>
               <button data-tool="effect" aria-pressed="false">
                 Effect brush
+              </button>
+              <button data-tool="transition" aria-pressed="false">
+                Transition
               </button>
             </div>
             <small id="toolHint"></small>
@@ -502,8 +508,10 @@
           <div class="split">
             <div id="roll" class="scroll"></div>
             <aside>
-              <h2>Lighting clip</h2>
+              <h2>Clip inspector</h2>
+              <button id="onSheet" hidden>Edit key on Magic Sheet</button>
               <form id="clip">
+                <div id="effectInspector"></div>
                 <label>Target track<select id="track"></select></label>
                 <div class="pair">
                   <label
@@ -574,10 +582,10 @@
                   title="Frequency (Hz)"
                   type="number"
                   min=".01"
-                  max="20"
+                  max="10"
                   value="1"
                   step=".1"
-                /><button id="generate">Fill intensity</button>
+                /><button id="generate">Add effect</button>
               </div>
             </aside>
           </div>
@@ -809,6 +817,58 @@
           ><button value="cancel">Cancel</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="embedDialog">
+      <form id="embedForm">
+        <h2>Embed timeline</h2>
+        <label>Timeline<select id="childTimeline"></select></label>
+        <label
+          >Start in parent · seconds<input
+            type="number"
+            required
+            min="0"
+            step="any"
+            id="childStart"
+        /></label>
+        <label
+          >Duration · seconds<input
+            id="childDuration"
+            required
+            type="number"
+            min=".001"
+            step="any"
+        /></label>
+        <small
+          >Embedded clips follow the parent playhead. Play a child separately to
+          use its private clock. For video, include the full scene
+          duration.</small
+        >
+        <div class="row">
+          <button type="button" id="cancelEmbed">Cancel</button
+          ><button class="primary">Embed</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="sheetKey">
+      <div class="bar">
+        <strong id="keyTitle"></strong
+        ><select id="keySheet"></select
+        ><span class="space"></span
+        ><small>Preview only · Updates the entire track</small>
+      </div>
+      <div id="keyCanvas"><div id="keyStage"></div></div>
+      <div class="bar">
+        <label id="keyParam" for="keyLevel"></label
+        ><input id="keyLevel" type="range" min="0" max="100" step=".1" /><input
+          id="keyNumber"
+          type="number"
+          min="0"
+          max="100"
+          step="any"
+          required
+        />%<span class="space"></span><button id="cancelKey">Cancel</button
+        ><button class="primary" id="saveKey">Apply key</button>
+      </div>
     </dialog>
   </body>
 </html>

@@ -42,3 +42,14 @@ assert.equal(
   "Hold",
 );
 assert.equal(setGraphKey(clip, "pan", null, 6, 20).keys.pan.length, 1);
+
+const { snapTime } = require("../show/web/keys.js");
+const targets = [
+  { start: 1, length: 8 },
+  { start: 14, length: 2 },
+];
+assert.equal(snapTime(9.14, 2, targets, 48), 9);
+assert.equal(snapTime(9.14, 2, targets, 48, true), 9.14);
+assert.equal(snapTime(11.91, 2, targets, 48), 12);
+assert.equal(snapTime(9.14, 2, targets, 100), 9.14);
+assert.equal(snapTime(9.14, 2, targets, 48, false, 0), 9.14);

@@ -1300,3 +1300,153 @@ dialog::backdrop {
   background: transparent;
   padding: 0 3px;
 }
+
+button .deskIcon,
+.lane button svg.deskIcon {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  position: static;
+  vertical-align: -3px;
+  margin: 0 4px 0 0;
+  border: 0;
+  pointer-events: none;
+}
+button[aria-label] .deskIcon:only-child {
+  margin: 0;
+}
+#transport {
+  gap: 5px;
+}
+#clock {
+  font-size: 17px;
+  margin: 0 6px;
+}
+#master:disabled {
+  opacity: 1;
+  color: #9ed3b8;
+  border: 0;
+  background: none;
+}
+#snapGuide {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  pointer-events: none;
+  border: 1px dashed #d2dee8;
+  background: #4893aa33;
+  z-index: 2;
+}
+#snapGuide.snapped {
+  border: 2px solid var(--amber);
+}
+.clipName {
+  font-size: 12px;
+  color: #ddf5ff;
+  position: absolute;
+  left: 11px;
+  right: 11px;
+  top: 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  pointer-events: none;
+}
+.fadeMark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom right,
+    #efbd6890 48%,
+    #ffde90 49% 51%,
+    transparent 52%
+  );
+}
+.fadeMark.enter {
+  left: 0;
+}
+.fadeMark.exit {
+  right: 0;
+  transform: scaleX(-1);
+}
+.fxEdit {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  align-items: center;
+  gap: 4px;
+  background: #183745;
+  padding: 8px;
+  margin-bottom: 6px;
+}
+.fxEdit strong {
+  grid-column: span 3;
+}
+.fxEdit input {
+  width: 100%;
+  padding: 3px;
+}
+#embedDialog {
+  width: min(380px, 94vw);
+}
+#embedForm {
+  gap: 12px;
+}
+#sheetKey {
+  padding: 0;
+  width: 92vw;
+  max-width: 1450px;
+}
+#keyCanvas {
+  position: relative;
+  background: #101620;
+  height: 64vh;
+  overflow: hidden;
+}
+#keyStage {
+  position: absolute;
+  transform-origin: 0 0;
+}
+#keyCanvas .msItem:disabled {
+  opacity: 0.36;
+}
+#keyCanvas .msItem.colorPalette {
+  color: #172330;
+  text-shadow: 0 0 4px white;
+}
+#keyLevel {
+  flex: 1;
+  max-width: 320px;
+}
+#keyNumber {
+  width: 90px;
+}
+#sheetKey #keyParam {
+  display: inline;
+  text-transform: capitalize;
+}
+
+.trackLane button[data-clip] {
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.obsLane > b {
+  gap: 3px;
+  padding: 3px;
+}
+.obsLane #removeObs {
+  padding: 0 3px;
+}
+#timelineTools {
+  align-items: flex-start;
+}
+#timelineTools #toolHint {
+  align-self: center;
+}
+#clock:disabled {
+  opacity: 1;
+  background: transparent;
+  border: 0;
+}

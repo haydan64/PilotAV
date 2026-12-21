@@ -69,6 +69,11 @@ function resizeClip(clips, j, edge, at) {
     start,
     offset: Math.max(0, offset),
     length: end - start,
+    ...(offset < 0 && clip.effects
+      ? {
+          effects: clip.effects.map((f) => ({ ...f, start: f.start - offset })),
+        }
+      : {}),
     keys,
   };
 }
@@ -92,3 +97,21 @@ function setGraphKey(clip, param, which, time, value) {
 }
 if (typeof module !== "undefined")
   Object.assign(module.exports, { resizeClip, setGraphKey });
+
+function snapTime(start, length, clips, zoom, bypass = false, exclude = -1) {
+  if (bypass) return start;
+  let closest = start,
+    limit = 9 / zoom;
+  clips.forEach((c, i) => {
+    if (i === exclude) return;
+    for (const candidate of [c.start - length, c.start + c.length]) {
+      const distance = Math.abs(start - candidate);
+      if (candidate >= 0 && distance < limit) {
+        closest = candidate;
+        limit = distance;
+      }
+    }
+  });
+  return closest;
+}
+if (typeof module !== "undefined") module.exports.snapTime = snapTime;

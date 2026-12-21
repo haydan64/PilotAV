@@ -59,92 +59,67 @@ function brushClip(start, length, settings) {
       add(param, (length * i) / (points.length - 1), v, curve),
     );
   } else {
-    const end = length + spread / 360 / frequency;
-    const hz = frequency,
-      shift = (((phase % 360) + 360) % 360) / 360;
-    const wrap = (x) => x - Math.floor(x);
-    const wave = (x) => 0.5 - 0.5 * Math.cos(2 * Math.PI * x);
-    const triangle = (x) => 1 - Math.abs(wrap(x) * 2 - 1);
-    const steps =
-      {
-        Strobe: 2,
-        Chase: 4,
-        Flicker: 1,
-        Triangle: 2,
-        Rainbow: 6,
-        Sawtooth: 16,
-      }[preset] || 16;
-    if (end * hz * steps > 2048) throw Error("Shorten the stroke or lower Hz");
-    function sample(time) {
-      const cycle = time * hz + shift,
-        u = wrap(cycle + 1e-9);
-      switch (preset) {
-        case "Rainbow":
-          ["red", "green", "blue"].forEach((name, i) =>
-            add(
-              name,
-              time,
-              Math.min(1, Math.max(0, Math.abs(wrap(u - i / 3) * 6 - 3) - 1)),
-            ),
-          );
-          break;
-        case "Color sweep":
-          add("red", time, wave(u));
-          add("green", time, 0);
-          add("blue", time, 1 - wave(u));
-          break;
-        case "Circle":
-          add("pan", time, wave(u));
-          add("tilt", time, wave(u + 0.25));
-          break;
-        case "Pan sweep":
-        case "Tilt sweep":
-          add(preset.split(" ")[0].toLowerCase(), time, wave(u));
-          break;
-        case "Strobe":
-        case "Chase":
-          add(
-            param,
-            time,
-            u < (preset === "Strobe" ? 0.5 : 0.25) ? 1 : 0,
-            "Hold",
-          );
-          break;
-        case "Pulse":
-          add(param, time, wave(u) ** 3);
-          break;
-        case "Triangle":
-          add(param, time, triangle(u));
-          break;
-        case "Sawtooth":
-          add(param, time, u, "Hold");
-          break;
-        case "Flicker":
-          add(
-            param,
-            time,
-            wrap(
-              Math.sin((Math.floor(cycle + 1e-9) + 1) * 12.9898) * 43758.5453,
-            ),
-            "Hold",
-          );
-          break;
-        default:
-          add(param, time, wave(u));
-      }
-    }
-    sample(0);
-    for (
-      let i = Math.floor(shift * steps) + 1;
-      i < (end * hz + shift) * steps;
-      i++
-    )
-      sample((i / steps - shift) / hz);
-    sample(end);
+    if (!brushLibrary.effect.includes(preset)) throw Error("Unknown effect");
+    return {
+      start,
+      length,
+      offset: 0,
+      keys,
+      effects: [{ preset, param, frequency, phase, low, high, start: 0 }],
+    };
   }
   return { start, length, offset: 0, keys };
 }
-if (typeof module !== "undefined") module.exports = { brushClip, brushLibrary };
+// Rendering only. Playback evaluates the same continuous functions in Rust.
+function effectValues(f, time) {
+  const { phase, frequency, low, high, preset, param } = f;
+  const dt = time - f.start;
+  if (f.length != null && (dt < 0 || dt >= f.length)) return {};
+  const wrap = (x) => x - Math.floor(x),
+    wave = (x) => 0.5 - 0.5 * Math.cos(2 * Math.PI * x);
+  const cycle = dt * frequency + phase / 360,
+    u = wrap(cycle);
+  let parts;
+  switch (preset) {
+    case "Rainbow":
+      parts = Object.fromEntries(
+        ["red", "green", "blue"].map((k, i) => [
+          k,
+          Math.min(1, Math.max(0, Math.abs(wrap(u - i / 3) * 6 - 3) - 1)),
+        ]),
+      );
+      break;
+    case "Color sweep":
+      parts = { red: wave(u), green: 0, blue: 1 - wave(u) };
+      break;
+    case "Circle":
+      parts = { pan: wave(u), tilt: wave(u + 0.25) };
+      break;
+    case "Pan sweep":
+    case "Tilt sweep":
+      parts = { [preset.split(" ")[0].toLowerCase()]: wave(u) };
+      break;
+    default:
+      parts = {
+        [param]:
+          {
+            Pulse: wave(u) ** 3,
+            Strobe: +(u < 0.5),
+            Chase: +(u < 0.25),
+            Triangle: 1 - Math.abs(u * 2 - 1),
+            Sawtooth: u,
+            Flicker: wrap(
+              Math.sin((Math.floor(cycle) + 1) * 12.9898) * 43758.5453,
+            ),
+          }[preset] ?? wave(u),
+      };
+  }
+  return Object.fromEntries(
+    Object.entries(parts).map(([k, v]) => [k, low + (high - low) * v]),
+  );
+}
+if (typeof module !== "undefined")
+  module.exports = { brushClip, brushLibrary, effectValues };
 function installBrushes() {
   const roll = $("roll"),
     tool = $("brushTool"),
@@ -172,9 +147,12 @@ function installBrushes() {
     reset();
   }
   function mode() {
-    const active = ["key", "effect"].includes(tool.value),
+    const transition = tool.value === "transition",
+      active = ["key", "effect", "transition"].includes(tool.value),
       effect = tool.value === "effect";
     $("brushBar").hidden = !active;
+    for (const b of ["brushParam", "brushMin", "brushMax"])
+      $(b).parentElement.hidden = transition;
     for (const b of all("[data-tool]"))
       b.setAttribute("aria-pressed", String(b.dataset.tool === tool.value));
     roll.classList.toggle("cutting", tool.value === "cut");
@@ -186,9 +164,12 @@ function installBrushes() {
     roll.classList.toggle("painting", active);
     for (const node of all(".effectSetting")) node.hidden = !effect;
     preset.replaceChildren(
-      ...(effect ? brushLibrary.effect : Object.keys(brushLibrary.key)).map(
-        (name) => new Option(name, name),
-      ),
+      ...(transition
+        ? ["Linear", "Smooth", "Remove"]
+        : effect
+          ? brushLibrary.effect
+          : Object.keys(brushLibrary.key)
+      ).map((name) => new Option(name, name)),
     );
     if (active) {
       const names = new Set(
@@ -199,6 +180,8 @@ function installBrushes() {
       );
     }
     settings();
+    if (transition)
+      info.textContent = "Drag inward from an edge or across a join";
   }
   for (const b of all("[data-tool]"))
     b.onclick = () => {
@@ -257,6 +240,54 @@ function installBrushes() {
       preview.remove();
       return;
     }
+    if (tool.value === "transition") {
+      const clips = current().tracks[s.track].clips;
+      const end = start + length;
+      const join = clips.findIndex(
+        (c, j) =>
+          j > 0 &&
+          Math.abs(clips[j - 1].start + clips[j - 1].length - c.start) < 1e-6 &&
+          start < c.start &&
+          end > c.start,
+      );
+      const j =
+        join >= 0
+          ? join
+          : clips.findIndex(
+              (c) => origin >= c.start && origin <= c.start + c.length,
+            );
+      const c = clips[j];
+      if (!c) throw Error("Start inside a lighting clip");
+      const enter = join >= 0 || origin - c.start < c.start + c.length - origin;
+      const amount = preset.value === "Remove" ? 0 : Math.min(c.length, length);
+      const transition = {
+        ...c.transition,
+        smooth: preset.value === "Smooth",
+        [enter ? "enter" : "exit"]: amount,
+      };
+      if (enter) transition.cross = join >= 0 && amount > 0;
+      preview.innerHTML = "";
+      preview.style.left =
+        num("labels") +
+        (enter ? c.start : c.start + c.length - amount) * num("zoom") +
+        "px";
+      preview.style.width = amount * num("zoom") + "px";
+      lane.append(preview);
+      info.textContent =
+        (join >= 0 ? "Crossfade" : enter ? "Fade in" : "Fade out") +
+        " · " +
+        amount.toFixed(2) +
+        " s";
+      return {
+        op: "clip",
+        track: s.track,
+        index: s.index,
+        rev: s.rev,
+        source: s.track,
+        remove: j,
+        clip: { ...c, transition },
+      };
+    }
     const settings = {
       tool: tool.value,
       preset: preset.value,
@@ -269,27 +300,37 @@ function installBrushes() {
     };
     const clip = brushClip(start, length, settings);
     const width = length * num("zoom");
-    const lines = Object.entries(clip.keys).map(([name, keys]) => {
-      const pts = [];
-      const samples = Math.max(48, Math.min(400, Math.ceil(width)));
-      for (let i = 0; i <= samples; i++) {
-        const time = (length * i) / samples;
-        pts.push(
-          (i / samples) * 100 + "," + (46 - interpolate(keys, time) * 0.42),
+    const fx = clip.effects?.[0];
+    const lines = Object.entries(fx ? effectValues(fx, 0) : clip.keys).map(
+      ([name, keys]) => {
+        const pts = [];
+        const samples = Math.max(48, Math.min(400, Math.ceil(width)));
+        for (let i = 0; i <= samples; i++) {
+          const time = (length * i) / samples;
+          pts.push(
+            (i / samples) * 100 +
+              "," +
+              (46 -
+                (fx ? effectValues(fx, time)[name] : interpolate(keys, time)) *
+                  0.42),
+          );
+        }
+        const color =
+          {
+            red: "#ff9587",
+            green: "#84ff9b",
+            blue: "#89c2ff",
+            tilt: "#ffd082",
+          }[name] || "#eafaff";
+        return (
+          '<polyline fill="none" stroke="' +
+          color +
+          '" stroke-width="1.5" vector-effect="non-scaling-stroke" points="' +
+          pts.join(" ") +
+          '"/>'
         );
-      }
-      const color =
-        { red: "#ff9587", green: "#84ff9b", blue: "#89c2ff", tilt: "#ffd082" }[
-          name
-        ] || "#eafaff";
-      return (
-        '<polyline fill="none" stroke="' +
-        color +
-        '" stroke-width="1.5" vector-effect="non-scaling-stroke" points="' +
-        pts.join(" ") +
-        '"/>'
-      );
-    });
+      },
+    );
     preview.innerHTML =
       '<svg viewBox="0 0 100 50" preserveAspectRatio="none">' +
       lines.join("") +
@@ -298,7 +339,7 @@ function installBrushes() {
     preview.style.width = width + "px";
     lane.append(preview);
     info.textContent =
-      Object.keys(clip.keys).join(" / ") +
+      (fx ? fx.preset : Object.keys(clip.keys).join(" / ")) +
       " · " +
       start.toFixed(2) +
       "–" +
@@ -375,7 +416,7 @@ function installBrushes() {
     if (await send(action)) {
       if (action.spread) expanded.clear();
       resetClip();
-      if (!action.spread) expanded.add(s.track);
+      if (!action.spread && action.op === "brush") expanded.add(s.track);
       renderTimeline(true);
       info.textContent = "Stroke applied · Undo to revert";
     }

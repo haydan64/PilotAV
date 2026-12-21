@@ -191,7 +191,7 @@ function updateSelectionLabels() {
   drawParameters();
   $("selected").title = summary;
   $("cueSelection").textContent = summary;
-  $("selectionTrack").textContent = "+ Shared track (" + selection.length + ")";
+  $("selectionCount").textContent = "Shared track (" + selection.length + ")";
   $("selectionTrack").title = "One track for " + summary;
   $("selectionTrack").disabled =
     !selection.length ||
@@ -1070,18 +1070,6 @@ async function toggleObs() {
     return send({ op: "obs", index: i, rev });
   }
 }
-async function changeObsStart() {
-  const rev = state.rev,
-    i = index();
-  const start = await ask(
-    "OBS start time in seconds",
-    String(current().obs_track.start),
-  );
-  if (start === null) return;
-  if (!start.trim() || !Number.isFinite(+start) || +start < 0)
-    return tell("Enter a non-negative start time", true);
-  await send({ op: "obsTrack", index: i, track: { start: +start }, rev });
-}
 async function removeObs() {
   const rev = state.rev,
     i = index();
@@ -1167,7 +1155,36 @@ function addKey(param = "intensity", time = 0, value = 100, curve = "Linear") {
   $("keys").append(div);
 }
 $("key").onclick = () => addKey("intensity", num("length") + num("offset"), 0);
+let clipExtras = {};
 function loadClip(c, i, j) {
+  $("onSheet").hidden = true;
+  clipExtras = { transition: c.transition, effects: c.effects };
+  $("effectInspector").replaceChildren();
+  for (const [i, fx] of (c.effects || []).entries()) {
+    const row = document.createElement("div");
+    row.className = "fxEdit";
+    row.innerHTML =
+      "<strong>" +
+      esc(fx.preset) +
+      " · " +
+      esc(fx.param) +
+      '</strong><button type="button" title="Remove effect">×</button>';
+    for (const key of ["frequency", "phase", "low", "high"]) {
+      const label = document.createElement("label");
+      label.textContent = key === "frequency" ? "Hz" : key;
+      const field = document.createElement("input");
+      field.type = "number";
+      field.step = "any";
+      field.value = fx[key];
+      field.required = true;
+      field.dataset.setting = key;
+      label.append(field);
+      row.append(label);
+    }
+    row.dataset.fx = i;
+    row.querySelector("button").onclick = () => row.remove();
+    $("effectInspector").append(row);
+  }
   selectedClip = j == null ? null : { track: i, remove: j, rev: state.rev };
   $("track").value = i;
   $("start").value = c.start;
@@ -1208,6 +1225,16 @@ function draft() {
   }
   for (const a of Object.values(keys)) a.sort((a, b) => a.time - b.time);
   return {
+    transition: clipExtras.transition,
+    effects: all(".fxEdit").map((row) => ({
+      ...clipExtras.effects[+row.dataset.fx],
+      ...Object.fromEntries(
+        [...row.querySelectorAll("input")].map((f) => [
+          f.dataset.setting,
+          +f.value,
+        ]),
+      ),
+    })),
     start: num("start"),
     length: num("length"),
     offset: num("offset"),
@@ -1227,7 +1254,12 @@ async function put(clip, replace) {
     return tell("Incompatible track", true);
   const nested = current().tracks[num("track")]?.target.startsWith("@");
   if (clip && nested) clip.keys = {};
-  if (clip && !nested && !Object.keys(clip.keys).length)
+  if (
+    clip &&
+    !nested &&
+    !Object.keys(clip.keys).length &&
+    !clip.effects?.length
+  )
     return tell("Add a keyframe", true);
   if (
     await editTime("clip", {
@@ -1271,6 +1303,7 @@ function interpolate(a, t) {
   );
 }
 function paint(c) {
+  if (c.effects?.length) return "linear-gradient(115deg,#125466,#253b5e)";
   if (!Object.keys(c.keys).length) return "#526178";
   const stops = [];
   for (let j = 0; j <= 16; j++) {
@@ -1301,10 +1334,20 @@ function renderTimeline(changed) {
   const obs = state.obs,
     linked = !!t && obs.timeline === t.name;
   $("addTrack").disabled = !t || state.user !== "operator";
-  $("clock").textContent =
-    String(Math.floor(p / 60)).padStart(2, "0") +
-    ":" +
-    (p % 60).toFixed(3).padStart(6, "0");
+  const main = state.mainIndex === index();
+  $("clock").disabled = !main;
+  $("clock").title = main
+    ? "Go to timecode · 30 fps"
+    : "Private clock · Embedded copies follow their parent";
+  $("master").disabled = main || !t || state.user !== "operator";
+  $("master").textContent = main ? "Main · 30 fps" : "Set main";
+  $("embed").disabled = !t || state.user !== "operator";
+  $("clock").textContent = main
+    ? formatTimecode(p)
+    : "Private · " +
+      String(Math.floor(p / 60)).padStart(2, "0") +
+      ":" +
+      (p % 60).toFixed(3).padStart(6, "0");
   $("clock").style.color = state.playing[index()] ? "#a6ecc7" : "";
   if (!t) {
     box.innerHTML = '<div class="empty">Add a timeline to begin</div>';
@@ -1345,7 +1388,9 @@ function renderTimeline(changed) {
       label +
       "</b>";
     let html = lane(
-      '<button class="laneAdd" title="Add tracks">+ Tracks…</button>',
+      '<button class="laneAdd" title="Add tracks">' +
+        icon("plus") +
+        "Tracks…</button>",
       "ruler",
     );
     for (
@@ -1366,30 +1411,31 @@ function renderTimeline(changed) {
     html += "</div>";
     if (t.obs_track) {
       const disabled = state.user !== "operator" ? "disabled" : "";
+      const empty =
+        !t.obs_track.clips?.length &&
+        !t.tracks.some((tr) => tr.target.startsWith("@") && tr.clips.length);
       html += lane(
         `<button class="caret" id="obsCaret" aria-label="OBS source automation" aria-expanded="${obsEditor.open()}" ${disabled}>${obsEditor.open() ? "▾" : "▸"}</button>` +
           '<label><input type="checkbox" aria-label="Enable live OBS control" id="obsEnabled" ' +
-          (linked ? "checked " : "") +
+          (linked
+            ? "checked "
+            : empty
+              ? 'disabled title="Add a scene first" '
+              : "") +
           disabled +
           '>OBS</label><button id="addScene" title="Add scene at playhead" ' +
           disabled +
-          '>+ Scene</button><button id="removeObs" title="Remove OBS track" ' +
+          ">" +
+          icon("plus") +
+          'Scene</button><button id="removeObs" title="Remove OBS track" ' +
           disabled +
-          ">×</button>",
+          ">" +
+          icon("close") +
+          "</button>",
         "obsLane" + (linked ? " live" : ""),
       );
       const scenes = t.obs_track.clips || [];
       html += '<div class="obsRail" style="left:' + l + 'px">';
-      if (!scenes.length) {
-        html +=
-          '<div class="obsMedia" style="left:' +
-          t.obs_track.start * z +
-          "px;width:" +
-          (linked && obs.duration
-            ? obs.duration * z + "px"
-            : "calc(100% - " + t.obs_track.start * z + "px)") +
-          '"></div>';
-      }
       scenes.forEach((clip, j) => {
         const start = clip.start * z;
         const end = scenes[j + 1]?.start * z;
@@ -1419,15 +1465,7 @@ function renderTimeline(changed) {
           " s</button>";
       });
       html +=
-        "</div><output>" +
-        (!scenes.length
-          ? '<button id="obsStart" title="Set default media start" ' +
-            disabled +
-            ">" +
-            t.obs_track.start +
-            " s</button> "
-          : "") +
-        '<small id="obsStatus"></small></output></div>';
+        "</div><output>" + '<small id="obsStatus"></small></output></div>';
     }
     if (t.obs_track && obsEditor.open())
       html += obsEditor.rows(lane, width, l, z);
@@ -1446,7 +1484,7 @@ function renderTimeline(changed) {
       tr.clips.forEach((c, j) => {
         const picked = selectedClip?.track === i && selectedClip.remove === j;
         html +=
-          '<button draggable="true" class="' +
+          '<button class="' +
           (picked ? "picked" : "") +
           '" data-clip="' +
           j +
@@ -1460,7 +1498,9 @@ function renderTimeline(changed) {
           Math.max(2, c.length * z - 2) +
           "px;background:" +
           paint(c) +
-          '"><i data-edge="left" title="Drag start"></i><i data-edge="right" title="Drag end"></i></button>';
+          '">' +
+          clipDecorations(c, tr, z) +
+          '<i data-edge="left" title="Drag start"></i><i data-edge="right" title="Drag end"></i></button>';
       });
       html += "</div>";
       if (expanded.has(i))
@@ -1488,7 +1528,7 @@ function renderTimeline(changed) {
         e.preventDefault();
         toggleObs();
       };
-      if ($("obsStart")) $("obsStart").onclick = changeObsStart;
+
       $("addScene").onclick = () => openScene(current().position);
       all("[data-scene]").forEach(
         (b) =>
@@ -1512,7 +1552,9 @@ function renderTimeline(changed) {
         (obs.duration ? " · " + obs.duration.toFixed(2) + " s" : "")
       : obs.timeline
         ? "OBS follows " + obs.timeline
-        : "Control off · Add a scene here or right-click a time";
+        : t.obs_track.clips?.length
+          ? "Control off · Enable OBS to follow playback"
+          : "Empty · Add a scene at the playhead or right-click a time";
   if ($("head")) $("head").style.left = l + p * z + "px";
 }
 let drag = null;
@@ -1539,17 +1581,6 @@ $("roll").ondragstart = (e) => {
     e.dataTransfer.setData("text/plain", "PilotAV scene clip");
     return;
   }
-  const b = e.target.closest("button[data-clip]");
-  if (!b) return;
-  const track = +b.closest(".lane").dataset.tr,
-    remove = +b.dataset.clip;
-  drag = {
-    track,
-    remove,
-    rev: state.rev,
-    dx: e.clientX - b.getBoundingClientRect().left,
-  };
-  e.dataTransfer.setData("text/plain", "PilotAV lighting clip");
 };
 function clearDrop() {
   for (const el of all(".dropAbove,.dropBelow"))
@@ -1558,7 +1589,29 @@ function clearDrop() {
 $("roll").ondragend = () => {
   drag = null;
   clearDrop();
+  $("snapGuide")?.remove();
 };
+function dropStart(e, lane, d) {
+  const c = current().tracks[d.track].clips[d.remove],
+    z = num("zoom");
+  const raw = Math.max(
+    0,
+    Math.round(
+      ((e.clientX - lane.getBoundingClientRect().left - num("labels") - d.dx) /
+        z) *
+        1000,
+    ) / 1000,
+  );
+  const start = snapTime(
+    raw,
+    c.length,
+    current().tracks[+lane.dataset.tr].clips,
+    z,
+    e.ctrlKey,
+    +lane.dataset.tr === d.track && !e.altKey ? d.remove : -1,
+  );
+  return { raw, start };
+}
 $("roll").ondragover = (e) => {
   if (drag) e.preventDefault();
   if (drag?.row != null) {
@@ -1571,6 +1624,7 @@ $("roll").ondragover = (e) => {
   }
 };
 $("roll").ondrop = (e) => {
+  $("snapGuide")?.remove();
   e.preventDefault();
   if (drag?.row != null) {
     const d = drag,
@@ -1600,24 +1654,6 @@ $("roll").ondrop = (e) => {
     saveSceneChange(d, { ...d.track.clips[d.scene], start });
     return;
   }
-  const lane = e.target.closest("[data-tr]");
-  if (!lane || !drag || state.rev !== drag.rev) return;
-  const c = current().tracks[drag.track].clips[drag.remove];
-  const start = Math.max(
-    0,
-    Math.round(
-      ((e.clientX -
-        lane.getBoundingClientRect().left -
-        num("labels") -
-        drag.dx) /
-        num("zoom")) *
-        10,
-    ) / 10,
-  );
-  loadClip(c, drag.track, drag.remove);
-  $("track").value = lane.dataset.tr;
-  put({ ...c, start }, !e.ctrlKey);
-  drag = null;
 };
 $("split").onclick = () => {
   if (!selectedClip || selectedClip.rev !== state.rev)
@@ -1652,10 +1688,24 @@ function pasteKeys(data) {
   tell("Review keys, then apply clip");
 }
 $("pasteKeys").onclick = () => pasteKeys(rangeBuffer);
-$("generate").onclick = () =>
-  pasteKeys(
-    oscillator(val("effect"), num("hz"), num("toKey") - num("fromKey")),
-  );
+$("generate").onclick = () => {
+  const c = draft(),
+    length = num("toKey") - num("fromKey");
+  if (!(length > 0 && num("hz") >= 0.01 && num("hz") <= 10))
+    return tell("Check the effect range and frequency (0.01–10 Hz)", true);
+  c.effects.push({
+    preset: val("effect"),
+    param: "intensity",
+    frequency: num("hz"),
+    phase: 0,
+    low: 0,
+    high: 100,
+    start: num("fromKey"),
+    length,
+  });
+  loadClip(c, selectedClip?.track ?? num("track"), selectedClip?.remove);
+  tell("Review the effect, then apply the clip");
+};
 // Keep the final pointer position while a previous seek is in flight.
 let scrub = null,
   pendingSeek = null,
@@ -1792,6 +1842,8 @@ document.addEventListener("keydown", (e) => {
   if (
     !online ||
     !$("timelineMenu").hidden ||
+    $("sheetKey").open ||
+    $("embedDialog").open ||
     $("sceneDialog").open ||
     $("newTracks").open ||
     $("msCreate").open ||
@@ -2184,12 +2236,16 @@ function openTimelineMenu(target, x, y) {
       );
     }
     item("Add scene here…", () => openScene(time), operator);
-    if (!t.obs_track.clips?.length)
-      item("Set start time…", changeObsStart, operator);
+
     item("Delete OBS track…", removeObs, operator, true);
   } else if (track) {
     if (clip) {
       if (target.hasAttribute("data-key")) {
+        item(
+          "Edit key on Magic Sheet…",
+          () => openSheetKey(i, j, lane.dataset.param, +target.dataset.key),
+          operator && !!state.show.magic.length,
+        );
         const param = lane.dataset.param,
           n = +target.dataset.key;
         const list = clip.keys[param];
@@ -2277,7 +2333,8 @@ function openTimelineMenu(target, x, y) {
         operator &&
           !!clipboard &&
           track.target.startsWith("@") ===
-            (Object.keys(clipboard.keys).length === 0),
+            (!clipboard.effects?.length &&
+              Object.keys(clipboard.keys).length === 0),
       );
     }
     section("Track " + (i + 1) + " · " + track.target);
@@ -2468,7 +2525,7 @@ async function deleteSceneClip(edit) {
         edit.track.clips[edit.scene].scene +
         "? " +
         (edit.track.clips.length === 1
-          ? "Without clips, the enabled track follows current Program media."
+          ? "The empty lane will stop controlling media."
           : "The preceding scene will extend to the next clip."),
     )
   )
@@ -2501,7 +2558,28 @@ function trackParameters(i) {
 }
 function graph(c, k, z) {
   const keys = c.keys[k];
-  if (!Array.isArray(keys)) return "";
+  let overlay = "";
+  for (const f of c.effects || []) {
+    if (!(k in effectValues(f, f.start))) continue;
+    const start = f.length == null ? 0 : Math.max(0, f.start - c.offset);
+    const end =
+      f.length == null
+        ? c.length
+        : Math.min(c.length, f.start + f.length - c.offset);
+    if (end <= start) continue;
+    const n = Math.max(12, Math.min(1600, Math.ceil((end - start) * z)));
+    const pts = Array.from({ length: n + 1 }, (_, i) => {
+      const time = start + ((end - start) * i) / n;
+      return (
+        time * z +
+        "," +
+        (48 - effectValues({ ...f, length: null }, c.offset + time)[k] * 0.44)
+      );
+    });
+    overlay +=
+      '<polyline fill="none" stroke="#79e5d7" points="' + pts.join(" ") + '"/>';
+  }
+  if (!Array.isArray(keys)) return overlay;
   const x = (a) => (a.time - c.offset) * z,
     y = (v) => 48 - v * 0.44;
   const points = [0, c.length];
@@ -2515,6 +2593,7 @@ function graph(c, k, z) {
     .map((t) => t * z + "," + y(interpolate(keys, t + c.offset)))
     .join(" ");
   return (
+    overlay +
     '<polyline points="' +
     line +
     '" stroke="#9bc6d4" fill="none"/>' +
@@ -2572,6 +2651,104 @@ async function applyGesture(edit) {
     renderTimeline(true);
   }
 }
+function installClipMove() {
+  const roll = $("roll");
+  let move;
+  function cancel() {
+    move = null;
+    $("snapGuide")?.remove();
+  }
+  function project(e) {
+    if (!move || move.id !== e.pointerId) return;
+    $("snapGuide")?.remove();
+    if (move.rev !== state.rev || move.index !== index()) {
+      cancel();
+      return;
+    }
+    if (Math.hypot(e.clientX - move.x, e.clientY - move.y) < 3) return;
+    const lane = document
+      .elementFromPoint(e.clientX, e.clientY)
+      ?.closest("[data-tr]");
+    if (!lane || !roll.contains(lane)) return;
+    const track = +lane.dataset.tr,
+      source = current().tracks[move.track],
+      c = source.clips[move.remove];
+    const dest = current().tracks[track];
+    if (
+      source.target.startsWith("@") !== dest.target.startsWith("@") ||
+      (source.target.startsWith("@") && dest.target !== source.target)
+    )
+      return;
+    const { raw, start } = dropStart(e, lane, move);
+    const guide = document.createElement("i");
+    guide.id = "snapGuide";
+    guide.style.left = num("labels") + start * num("zoom") + "px";
+    guide.style.width = c.length * num("zoom") + "px";
+    guide.classList.toggle("snapped", start !== raw);
+    lane.append(guide);
+    tell(
+      (e.altKey ? "Copy" : "Move") +
+        " · " +
+        start.toFixed(3) +
+        " s" +
+        (start !== raw ? " · Snapped" : ""),
+    );
+    return {
+      op: "clip",
+      index: move.index,
+      track,
+      rev: move.rev,
+      clip: { ...c, start },
+      source: move.track,
+      remove: e.altKey ? null : move.remove,
+    };
+  }
+  roll.addEventListener("pointerdown", (e) => {
+    const button = e.target.closest("button[data-clip]");
+    if (
+      !button ||
+      busy ||
+      move ||
+      e.defaultPrevented ||
+      e.button !== 0 ||
+      e.target.dataset.edge ||
+      val("brushTool") !== "select" ||
+      state.user !== "operator"
+    )
+      return;
+    e.preventDefault();
+    move = {
+      id: e.pointerId,
+      index: index(),
+      rev: state.rev,
+      x: e.clientX,
+      y: e.clientY,
+      track: +button.closest(".lane").dataset.tr,
+      remove: +button.dataset.clip,
+      dx: e.clientX - button.getBoundingClientRect().left,
+    };
+    roll.setPointerCapture(e.pointerId);
+  });
+  roll.addEventListener("pointermove", project);
+  roll.addEventListener("pointerup", (e) => {
+    if (!move || move.id !== e.pointerId) return;
+    const d = move,
+      edit = project(e);
+    cancel();
+    if (edit) applyGesture(edit);
+    else if (d.rev === state.rev && d.index === index()) {
+      loadClip(current().tracks[d.track].clips[d.remove], d.track, d.remove);
+      renderTimeline(true);
+    }
+  });
+  roll.addEventListener("lostpointercapture", (e) => {
+    if (move?.id === e.pointerId) cancel();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") cancel();
+  });
+}
+installClipMove();
 function installLaneEditing() {
   const roll = $("roll");
   let gesture;
@@ -2728,11 +2905,18 @@ function installLaneEditing() {
   roll.addEventListener("pointerup", (e) => {
     if (gesture?.id !== e.pointerId) return;
     update(e);
-    const { edit, key, x, y, edge, clip, j } = gesture;
+    const { edit, key, x, y, edge, clip, j, param } = gesture;
     finish();
     if (!edit.clip) return tell("Cut inside a clip", true);
     if ((key != null || edge) && e.clientX === x && e.clientY === y) {
       loadClip(clip, edit.track, j);
+      if (key != null && state.show.magic.length) {
+        $("onSheet").hidden = false;
+        $("onSheet").onclick = () =>
+          selectedClip?.rev === state.rev
+            ? openSheetKey(edit.track, j, param, key)
+            : tell("Reselect the key after a show change", true);
+      }
       renderTimeline(true);
       return;
     }
@@ -2767,6 +2951,11 @@ function createObsEditor() {
   async function refresh() {
     const seq = ++request,
       scene = active()?.scene || "";
+    if (!scene) {
+      catalog = { scene, sources: [] };
+      renderTimeline(true);
+      return;
+    }
     catalog = { scene, loading: true };
     renderTimeline(true);
     try {
@@ -3053,4 +3242,296 @@ function createObsEditor() {
     item("Refresh sources", refresh);
   }
   return { open, rows, bind, menu };
+}
+
+function clipDecorations(c, tr, z) {
+  const name = tr.target.startsWith("@")
+    ? tr.target.slice(1)
+    : (c.effects || [])
+        .map((f) => f.preset + " · " + f.frequency + " Hz")
+        .join(" + ");
+  let text = name ? '<strong class="clipName">' + esc(name) + "</strong>" : "";
+  for (const side of ["enter", "exit"]) {
+    const width = Math.min(c.length, c.transition?.[side] || 0) * z;
+    if (width)
+      text +=
+        '<i class="fadeMark ' +
+        side +
+        '" style="width:' +
+        width +
+        'px" title="' +
+        (side === "exit"
+          ? "Fade out"
+          : c.transition.cross
+            ? "Crossfade"
+            : "Fade in") +
+        '"></i>';
+  }
+  return text;
+}
+
+function formatTimecode(p) {
+  const frame = Math.floor(p * 30 + 1e-7);
+  return [
+    Math.floor(frame / 108000),
+    Math.floor(frame / 1800) % 60,
+    Math.floor(frame / 30) % 60,
+    frame % 30,
+  ]
+    .map((x) => String(x).padStart(2, "0"))
+    .join(":");
+}
+$("clock").onclick = async () => {
+  const rev = state.rev;
+  const value = await ask(
+    "Main timecode · HH:MM:SS:FF at 30 fps",
+    formatTimecode(current().position),
+  );
+  if (value == null) return;
+  if (!/^\d+:[0-5]\d:[0-5]\d:[0-2]\d$/.test(value))
+    return tell("Use HH:MM:SS:FF at 30 fps", true);
+  const [h, m, s, f] = value.split(":").map(Number);
+  editTime("timecode", { rev, frame: ((h * 60 + m) * 60 + s) * 30 + f });
+};
+$("master").onclick = () => editTime("mainClock");
+$("embed").onclick = () => {
+  const choices = state.show.timelines.flatMap((t, i) =>
+    i === index() || i === state.mainIndex ? [] : [new Option(t.name, i)],
+  );
+  if (!choices.length)
+    return tell(
+      "Create a second timeline first. The main timeline cannot be embedded.",
+      true,
+    );
+  $("childTimeline").replaceChildren(...choices);
+  $("childTimeline").onchange = () => {
+    const t = state.show.timelines[num("childTimeline")];
+    const end = Math.max(
+      0,
+      ...t.tracks.map((tr) => {
+        const c = tr.clips.at(-1);
+        return c ? c.start + c.length : 0;
+      }),
+      t.markers.at(-1)?.time || 0,
+    );
+    const last = t.obs_track?.clips?.at(-1);
+    $("childDuration").value =
+      Math.max(
+        end,
+        last
+          ? last.start +
+              ((state.obs.timeline === t.name && state.obs.duration) || 10)
+          : 0,
+      ) || 5;
+  };
+  $("childTimeline").onchange();
+  $("childStart").value = current().position.toFixed(3);
+  const rev = state.rev;
+  $("embedForm").onsubmit = async (e) => {
+    e.preventDefault();
+    $("embedDialog").close();
+    if (
+      await editTime("embed", {
+        child: num("childTimeline"),
+        start: num("childStart"),
+        length: num("childDuration"),
+        rev,
+      })
+    ) {
+      const i = current().tracks.length - 1;
+      loadClip(current().tracks[i].clips[0], i, 0);
+      renderTimeline(true);
+    }
+  };
+  $("embedDialog").showModal();
+};
+$("cancelEmbed").onclick = () => $("embedDialog").close();
+
+function icon(name) {
+  const paths = {
+    plus: "M12 5v14M5 12h14",
+    pause: "M8 5v14M16 5v14",
+    play: "M6 4l13 8-13 8z",
+    stop: "M5 5h14v14H5z",
+    pop: "M10 4H4v16h16v-6M14 3h7v7M21 3L10 14",
+    select: "M4 3l16 10-7 1-3 7z",
+    cut: "M8 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M8 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0M8 9l13 10M8 15l13-10",
+    key: "M12 3l9 9-9 9-9-9z",
+    effect: "M2 12Q7 -4 12 12T22 12",
+    transition: "M3 5l18 14M3 19L21 5",
+    undo: "M4 10h10a6 6 0 0 1 0 12M9 5l-5 5 5 5",
+    redo: "M20 10H10a6 6 0 0 0 0 12M15 5l5 5-5 5",
+    close: "M6 6l12 12M18 6L6 18",
+  };
+  return `<svg class="deskIcon" aria-hidden="true" viewBox="0 0 24 24" fill="${["stop", "play"].includes(name) ? "currentColor" : "none"}" stroke="currentColor" stroke-width="${name === "pause" ? 4 : 2}" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
+}
+function decorateButtons() {
+  for (const b of all("button")) {
+    const plus = b.textContent.trim().startsWith("+ ");
+    const type = plus
+      ? "plus"
+      : b.dataset.tool ||
+        b.dataset.mode ||
+        { window: "pop", msPop: "pop", undo: "undo", redo: "redo" }[b.id];
+    if (!type || type === "next") continue;
+    const title = b.textContent.trim().replace(/^[+↗↖✂▶Ⅱ■]\s*/, "");
+    b.innerHTML =
+      icon(type) +
+      (b.id === "selectionTrack"
+        ? '<span id="selectionCount"></span>'
+        : esc(title));
+    if (!title) b.setAttribute("aria-label", b.title || type);
+  }
+}
+decorateButtons();
+
+async function openSheetKey(track, j, param, n) {
+  const rev = state.rev,
+    ti = index(),
+    tr = current().tracks[track],
+    clip = tr.clips[j],
+    key = clip.keys[param][n];
+  let ids;
+  try {
+    ids = (
+      await api("resolve", { expression: tr.target, selection: [] })
+    ).ids.filter((id) => param in state.values[id]);
+  } catch (e) {
+    return tell(e.message, true);
+  }
+  if (!ids.length || rev !== state.rev)
+    return tell("Reselect the keyframe", true);
+  const dialog = $("sheetKey"),
+    canvas = $("keyCanvas"),
+    stage = $("keyStage"),
+    sheets = state.show.magic;
+  const at = clip.start + key.time - clip.offset;
+  $("keyTitle").textContent =
+    tr.target + " · " + param + " · " + at.toFixed(3) + " s";
+  $("keyParam").textContent = param;
+  $("keyLevel").value = $("keyNumber").value = key.value;
+  $("keySheet").replaceChildren(...sheets.map((s, i) => new Option(s.name, i)));
+  const match = sheets.findIndex((s) =>
+    s.items.some((o) => o.kind === "fixture" && ids.includes(o.id)),
+  );
+  $("keySheet").value = Math.max(match, 0);
+  let draftKeys = clip.keys;
+  function draw() {
+    const sheet = sheets[num("keySheet")];
+    const { x, y, scale } = sheetView(
+      sheet.items,
+      canvas.clientWidth,
+      canvas.clientHeight,
+      "fit",
+    );
+    stage.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
+    stage.replaceChildren(
+      ...sheet.items.map((o) => {
+        const b = document.createElement("button"),
+          fixture = o.kind === "fixture",
+          active = fixture && ids.includes(o.id);
+        b.className =
+          "msItem " + o.kind + " " + o.shape + (active ? " active" : "");
+        Object.assign(b.style, {
+          left: o.x + "px",
+          top: o.y + "px",
+          width: o.w + "px",
+          height: o.h + "px",
+          transform: "rotate(" + o.angle + "deg)",
+          fontSize: Math.min(25, o.h * 0.25) + "px",
+        });
+        b.style.setProperty("--turn", -o.angle + "deg");
+        b.style.setProperty("--paint", o.color);
+        const label = document.createElement("span");
+        label.textContent = o.label || (fixture ? o.id : "");
+        b.append(label);
+        b.tabIndex = -1;
+        if (active) {
+          const v = { ...state.values[o.id] };
+          for (const [p, list] of Object.entries(draftKeys))
+            v[p] = interpolate(list, key.time);
+          b.style.setProperty("--light", color(v));
+          b.classList.toggle("lit", v.intensity > 0);
+          b.title =
+            "Ch " + o.id + " · " + param + " " + v[param].toFixed(1) + "%";
+          b.onclick = () => $("keyNumber").select();
+        } else if (o.kind === "colorPalette") {
+          b.onclick = () => {
+            const list = ids.map((id) => o.levels?.[id]).filter(Boolean);
+            if (
+              !list.length ||
+              list.some((v) => JSON.stringify(v) !== JSON.stringify(list[0]))
+            )
+              return ($("keyTitle").textContent =
+                "Palette needs a common color for this track");
+            for (const [p, value] of Object.entries(list[0]))
+              if (trackParameters(track).includes(p)) {
+                draftKeys = setGraphKey(
+                  { ...clip, keys: draftKeys },
+                  p,
+                  null,
+                  at,
+                  value,
+                ).keys;
+              }
+            $("keyLevel").value = $("keyNumber").value = interpolate(
+              draftKeys[param],
+              key.time,
+            );
+            draw();
+          };
+        } else if (o.kind === "level" && param === "intensity") {
+          b.onclick = () => setValue(o.level);
+        } else b.disabled = true;
+        return b;
+      }),
+    );
+  }
+  function setValue(value) {
+    if (!(value >= 0 && value <= 100)) return;
+    draftKeys = setGraphKey(
+      { ...clip, keys: draftKeys },
+      param,
+      n,
+      at,
+      value,
+    ).keys;
+    $("keyNumber").value = $("keyLevel").value = value;
+    draw();
+  }
+  $("keyLevel").oninput = (e) => setValue(+e.target.value);
+  $("keyNumber").oninput = (e) => {
+    if (e.target.checkValidity()) {
+      const val = +e.target.value;
+      draftKeys = setGraphKey(
+        { ...clip, keys: draftKeys },
+        param,
+        n,
+        at,
+        val,
+      ).keys;
+      $("keyLevel").value = val;
+      draw();
+    }
+  };
+  $("keySheet").onchange = draw;
+  $("cancelKey").onclick = () => dialog.close();
+  $("saveKey").onclick = () => {
+    if (!$("keyNumber").reportValidity()) return;
+    dialog.close();
+    applyGesture({
+      op: "clip",
+      index: ti,
+      track,
+      source: track,
+      remove: j,
+      clip: { ...clip, keys: draftKeys },
+      rev,
+    });
+  };
+  dialog.showModal();
+  draw();
+  const observer = new ResizeObserver(draw);
+  observer.observe(canvas);
+  dialog.onclose = () => observer.disconnect();
 }
