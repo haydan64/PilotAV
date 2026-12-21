@@ -95,6 +95,10 @@ fn main() -> io::Result<()> {
     }
     for (name, data) in [
         ("LICENSE", include_str!("../../LICENSE")),
+        (
+            "Waveform-notices.txt",
+            include_str!("../../docs/waveform-notices.txt"),
+        ),
         ("Playback.md", include_str!("../../docs/playback.md")),
         (
             "Dependencies.md",

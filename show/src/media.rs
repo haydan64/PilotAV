@@ -1,4 +1,5 @@
 use super::*;
+mod peaks;
 use axum::{
     body::Body,
     extract::{Path, Query},
@@ -478,6 +479,7 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/media", get(library).post(upload))
         .route("/media/{hash}", get(download))
+        .route("/media/{hash}/peaks", get(peaks::download))
         .route("/playback/link", get(list).post(enable))
         .route("/playback/clock", post(clock))
 }

@@ -1,20 +1,26 @@
 Package | Version | Declared license
 ---|---|---
 arbitrary | 1.5.0 | MIT OR Apache-2.0
+arrayvec | 0.7.9 | MIT OR Apache-2.0
 atomic-waker | 1.1.2 | Apache-2.0 OR MIT
 axum | 0.8.9 | MIT
 axum-core | 0.5.6 | MIT
 base64 | 0.22.1 | MIT OR Apache-2.0
+bitflags | 1.3.2 | MIT/Apache-2.0
 block-buffer | 0.10.4 | MIT OR Apache-2.0
+bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT
 bytes | 1.12.2 | MIT
 cfg-if | 1.0.5 | MIT OR Apache-2.0
+core_detect | 1.0.0 | MIT/Apache-2.0
 cpufeatures | 0.2.17 | MIT OR Apache-2.0
 crc32fast | 1.5.6 | MIT OR Apache-2.0
 crypto-common | 0.1.7 | MIT OR Apache-2.0
 data-encoding | 2.11.1 | MIT
 derive_arbitrary | 1.5.0 | MIT OR Apache-2.0
 digest | 0.10.7 | MIT OR Apache-2.0
+encoding_rs | 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause
 equivalent | 1.0.3 | Apache-2.0 OR MIT
+extended | 0.1.0 | MIT
 form_urlencoded | 1.2.3 | MIT OR Apache-2.0
 futures-core | 0.3.34 | MIT OR Apache-2.0
 futures-sink | 0.3.34 | MIT OR Apache-2.0
@@ -33,6 +39,7 @@ hyper | 1.13.1 | MIT
 hyper-util | 0.1.22 | MIT
 indexmap | 2.15.0 | Apache-2.0 OR MIT
 itoa | 1.0.19 | MIT OR Apache-2.0
+lazy_static | 1.5.1 | MIT OR Apache-2.0
 libc | 0.2.192 | MIT OR Apache-2.0
 libloading | 0.8.9 | ISC
 log | 0.4.35 | MIT OR Apache-2.0
@@ -40,6 +47,7 @@ matchit | 0.8.4 | MIT AND BSD-3-Clause
 memchr | 2.8.4 | Unlicense OR MIT
 mime | 0.3.18 | MIT OR Apache-2.0
 mio | 1.2.6 | MIT
+multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT
 percent-encoding | 2.3.2 | MIT OR Apache-2.0
 pin-project-lite | 0.2.19 | Apache-2.0 OR MIT
 ppv-lite86 | 0.2.21 | MIT OR Apache-2.0
@@ -49,7 +57,9 @@ r-efi | 5.3.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later
 rand | 0.9.5 | MIT OR Apache-2.0
 rand_chacha | 0.9.0 | MIT OR Apache-2.0
 rand_core | 0.9.5 | MIT OR Apache-2.0
+rustversion | 1.0.23 | MIT OR Apache-2.0
 ryu | 1.0.23 | Apache-2.0 OR BSL-1.0
+scopeguard | 1.2.0 | MIT OR Apache-2.0
 serde | 1.0.230 | MIT OR Apache-2.0
 serde_core | 1.0.230 | MIT OR Apache-2.0
 serde_derive | 1.0.230 | MIT OR Apache-2.0
@@ -58,10 +68,24 @@ serde_path_to_error | 0.1.20 | MIT OR Apache-2.0
 serde_urlencoded | 0.7.1 | MIT/Apache-2.0
 sha1 | 0.10.7 | MIT OR Apache-2.0
 sha2 | 0.10.9 | MIT OR Apache-2.0
+simdutf8 | 0.1.5 | MIT OR Apache-2.0
 slab | 0.4.12 | MIT
 smallvec | 1.16.7 | MIT OR Apache-2.0
 socket2 | 0.6.7 | MIT OR Apache-2.0
 subtle | 2.6.1 | BSD-3-Clause
+symphonia | 0.5.5 | MPL-2.0
+symphonia-bundle-flac | 0.5.5 | MPL-2.0
+symphonia-bundle-mp3 | 0.5.5 | MPL-2.0
+symphonia-codec-aac | 0.5.5 | MPL-2.0
+symphonia-codec-pcm | 0.5.5 | MPL-2.0
+symphonia-codec-vorbis | 0.5.5 | MPL-2.0
+symphonia-core | 0.5.5 | MPL-2.0
+symphonia-format-isomp4 | 0.5.5 | MPL-2.0
+symphonia-format-mkv | 0.5.5 | MPL-2.0
+symphonia-format-ogg | 0.5.5 | MPL-2.0
+symphonia-format-riff | 0.5.5 | MPL-2.0
+symphonia-metadata | 0.5.5 | MPL-2.0
+symphonia-utils-xiph | 0.5.5 | MPL-2.0
 syn | 2.0.119 | MIT OR Apache-2.0
 syn | 3.0.10 | MIT OR Apache-2.0
 sync_wrapper | 1.0.3 | Apache-2.0
