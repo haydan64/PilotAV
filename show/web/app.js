@@ -38,6 +38,7 @@ function tell(s, err = false) {
   $("feedback").className = err ? "err" : "";
 }
 function showPage(name) {
+  if (view === "Playback") hideReceiverKey();
   view = pages.includes(name) ? name : "Fixtures";
   location.hash = view;
   document.title = view + " · PilotAV";
@@ -296,6 +297,7 @@ function connection(ok) {
   ])
     el.inert = !ok;
   if (!ok) {
+    hideReceiverKey();
     closeTimelineMenu();
     for (const modal of all("dialog[open]")) modal.close("cancel");
     $("cmd").value = "";
@@ -1048,6 +1050,7 @@ function draw(changed, frameChanged = true) {
     }
   } else if (view === "Timeline") renderTimeline(changed);
   else if (view === "Status") renderStatus();
+  if (changed && ["Playback", "Media"].includes(view)) refreshManagers();
 }
 function statusTable(headers, rows) {
   const heading = headers.map((h) => "<th>" + esc(h) + "</th>").join("");
@@ -3819,35 +3822,170 @@ function listMedia(hash) {
 async function loadMedia(hash) {
   const m = await api("media");
   libraryFiles = m.files.sort((a, b) => a.name.localeCompare(b.name));
-  listMedia(hash);
-  $("mediaDevices").textContent =
-    m.devices
-      .map(({ online, report: r }) =>
-        [
-          r.name,
-          r.output,
-          online ? r.transfer : "Offline",
-          r.renderer?.running ? "Output active" : "Standby",
-          r.renderer?.error,
-          r.renderer?.frame != null
-            ? "Frame " + r.renderer.frame.toFixed(3) + " s"
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" · "),
-      )
-      .join("\n") ||
-    (m.enabled ? "Waiting for Playback Engine" : "Disconnected");
-  $("mediaLink").textContent = m.enabled ? "Replace key" : "Enable playback";
-  $("mediaOff").disabled = !m.enabled;
+  if ($("mediaDialog").open) listMedia(hash);
+  updateOutputs(m.devices);
+  drawLibrary();
 }
+function drawLibrary() {
+  const files = libraryFiles.filter((f) =>
+    f.name.toLowerCase().includes(val("libraryQuery").toLowerCase()),
+  );
+  $("mediaRows").innerHTML = files.length
+    ? statusTable(
+        ["File", "Duration", "Size", "Used on timelines"],
+        files.map((f) => [
+          f.name,
+          f.duration.toFixed(3) + " s",
+          (f.size / 1048576).toFixed(1) + " MiB",
+          f.used.join(", ") || "Unused",
+        ]),
+      )
+    : "<p>No matching media. Upload a file here, then choose + Media clip in Timeline.</p>";
+}
+function updateOutputs(devices) {
+  const names = new Set([
+    "Program",
+    ...devices.map((d) => d.output),
+    ...state.show.timelines.flatMap((t) =>
+      (t.media || []).map((c) => c.output),
+    ),
+  ]);
+  $("outputs").replaceChildren(...Array.from(names, (n) => new Option(n, n)));
+}
+function hideReceiverKey() {
+  $("mediaKey").value = "";
+  $("keyPanel").hidden = true;
+}
+function manageError(e) {
+  $("receiverStatus").textContent = e.message;
+}
+async function refreshReceivers() {
+  const rows = await api("playback/link");
+  if (view !== "Playback") return;
+  updateOutputs(rows);
+  $("mediaOff").disabled = !rows.length;
+  const body = rows
+    .map((d) => {
+      const r = d.report || {},
+        render = r.renderer || {};
+      const status = !d.report
+        ? "Waiting for key"
+        : !d.online
+          ? "Offline"
+          : render.running
+            ? "Output active"
+            : "Standby";
+      const frame = Number.isFinite(render.frame)
+        ? render.frame.toFixed(3) + " s"
+        : "";
+      return `<tr><td><strong>${esc(d.name)}</strong><br><small title="${esc(r.id || "")}">${esc(r.name || "")} ${esc(r.version || "")}</small></td>
+ <td class="${d.online ? "connected" : ""}">${status}</td>
+ <td>${esc(d.output)} <button data-route="${d.handle}">Change</button></td>
+ <td>${d.online ? esc(render.error || r.transfer || "") : "—"}</td><td>${d.online ? frame : ""}</td>
+ <td><button data-remove="${d.handle}">Disconnect</button></td></tr>`;
+    })
+    .join("");
+  const table = body
+    ? "<table><thead><tr><th>Computer</th><th>Status</th><th>Output</th><th>Media</th><th>Frame</th><th></th></tr></thead><tbody>" +
+      body +
+      "</tbody></table>"
+    : "<p>No engines added yet.</p>";
+  if ($("mediaDevices").innerHTML !== table)
+    $("mediaDevices").innerHTML = table;
+}
+function refreshManagers() {
+  const allowed = state.user === "operator";
+  $("receiverPanel").hidden =
+    $("libraryPanel").hidden =
+    $("mediaOff").hidden =
+    $("mediaRefresh").hidden =
+      !allowed;
+  $("showAddress").textContent = location.host;
+  if (!allowed) return;
+  if (view === "Playback") refreshReceivers().catch(manageError);
+  if (view === "Media")
+    loadMedia().catch((e) => ($("uploadStatus").textContent = e.message));
+}
+setInterval(() => {
+  if (
+    view === "Playback" &&
+    online &&
+    state?.user === "operator" &&
+    !document.hidden
+  )
+    refreshReceivers().catch(manageError);
+}, 1500);
+$("libraryQuery").oninput = drawLibrary;
+$("hideKey").onclick = hideReceiverKey;
+$("newReceiver").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = val("receiverName"),
+    output = val("receiverOutput");
+  $("mediaLink").disabled = true;
+  try {
+    const res = await api("playback/link", { enable: true, name, output });
+    if (view !== "Playback" || !online) return;
+    $("keyPanel").hidden = false;
+    $("mediaKey").value = res.key;
+    $("mediaKey").select();
+    $("keyName").textContent = "Key for " + name;
+    $("receiverName").value = "";
+    $("receiverStatus").textContent =
+      "Copy this key now. It disappears when you leave this tab or add another engine.";
+    await refreshReceivers();
+  } catch (e) {
+    manageError(e);
+  } finally {
+    $("mediaLink").disabled = false;
+  }
+};
+$("mediaDevices").onclick = async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const name = b.closest("tr").querySelector("strong").textContent;
+  const handle = b.dataset.route || b.dataset.remove;
+  const remove = !!b.dataset.remove;
+  const output = remove
+    ? null
+    : await ask(
+        "Change the live output for " + name,
+        b.closest("td").firstChild.textContent.trim(),
+      );
+  if (
+    remove
+      ? !(await ask("Disconnect " + name + " and revoke its key?"))
+      : !output
+  )
+    return;
+  try {
+    await api("playback/link", { handle, remove, output });
+    if (remove && $("keyName").textContent === "Key for " + name)
+      hideReceiverKey();
+    $("receiverStatus").textContent = "";
+    await refreshReceivers();
+  } catch (e) {
+    manageError(e);
+  }
+};
+$("mediaOff").onclick = async () => {
+  if (!(await ask("Disconnect all Playback Engines and revoke all keys?")))
+    return;
+  try {
+    await api("playback/link", { enable: false });
+    hideReceiverKey();
+    $("receiverStatus").textContent = "";
+    await refreshReceivers();
+  } catch (e) {
+    manageError(e);
+  }
+};
 async function openMedia(slot) {
   if (state.user !== "operator") return;
   const t = current(),
     c = t?.media?.[slot];
   mediaEdit = { slot, index: index(), rev: state.rev };
-  $("mediaKey").hidden = true;
-  $("mediaTitle").textContent = c ? "Edit playback clip" : "Media & playback";
+
+  $("mediaTitle").textContent = c ? "Edit playback clip" : "Add media clip";
   $("mediaSearch").value = "";
   $("mediaFile").value = "";
   $("mediaDelete").hidden = !c;
@@ -3866,6 +4004,7 @@ async function openMedia(slot) {
     $("media" + k).value = v;
   $("mediaAudio").checked = !!c?.audio_only;
   mediaMessage(t ? "" : "Create a timeline to add clips.");
+  $("mediaList").replaceChildren();
   $("mediaDialog").showModal();
   try {
     await loadMedia(c?.hash);
@@ -3877,11 +4016,9 @@ async function openMedia(slot) {
 $("mediaOpen").onclick = () => openMedia();
 $("mediaClose").onclick = () => $("mediaDialog").close();
 $("mediaDialog").onclose = () => {
-  $("mediaKey").value = "";
   mediaEdit = null;
 };
-$("mediaRefresh").onclick = () =>
-  loadMedia(val("mediaList")).catch((e) => mediaMessage(e.message));
+$("mediaRefresh").onclick = refreshManagers;
 $("mediaSearch").oninput = () => listMedia(val("mediaList"));
 $("mediaList").onchange = () => {
   const f = selectedFile();
@@ -3900,34 +4037,12 @@ $("mediaOffset").onchange = () => {
       Math.max(0, f.duration - num("mediaOffset")),
     );
 };
-for (const enable of [true, false])
-  $(enable ? "mediaLink" : "mediaOff").onclick = async () => {
-    if (
-      !$("mediaOff").disabled &&
-      !confirm("Disconnect all current Playback Engines?")
-    )
-      return;
-    try {
-      const res = await api("playback/link", { enable });
-      $("mediaKey").value = res.key || "";
-      $("mediaKey").hidden = !enable;
-      if (enable) {
-        $("mediaKey").select();
-        mediaMessage(
-          "Enter this key on each trusted Playback computer. It disappears when you close this dialog.",
-        );
-      }
-      await loadMedia(val("mediaList"));
-    } catch (e) {
-      mediaMessage(e.message);
-    }
-  };
 $("mediaFile").onchange = async () => {
   const file = $("mediaFile").files[0];
   if (!file) return;
   const url = URL.createObjectURL(file),
     probe = document.createElement("video"),
-    edit = mediaEdit;
+    uploadMessage = (s) => ($("uploadStatus").textContent = s);
   $("mediaFile").disabled = true;
   try {
     const duration = await new Promise((resolve, reject) => {
@@ -3944,7 +4059,7 @@ $("mediaFile").onchange = async () => {
       );
       r.setRequestHeader("Authorization", token);
       r.upload.onprogress = (e) =>
-        mediaMessage(
+        uploadMessage(
           "Upload " + Math.round((100 * e.loaded) / file.size) + "%",
         );
       r.onload = () =>
@@ -3954,16 +4069,16 @@ $("mediaFile").onchange = async () => {
       r.onerror = () => reject(Error("Upload interrupted"));
       r.send(file);
     });
-    if (edit !== mediaEdit) return;
-    $("mediaSearch").value = "";
+    $("libraryQuery").value = "";
     await loadMedia(hash);
-    $("mediaList").onchange();
-    mediaMessage("Uploaded · " + file.name);
+
+    uploadMessage("Uploaded · " + file.name);
   } catch (e) {
-    mediaMessage(e.message);
+    uploadMessage(e.message);
   } finally {
     URL.revokeObjectURL(url);
     $("mediaFile").disabled = false;
+    $("mediaFile").value = "";
   }
 };
 async function saveMedia(clip) {

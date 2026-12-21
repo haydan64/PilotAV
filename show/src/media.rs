@@ -9,10 +9,15 @@ use std::result::Result;
 use tokio::{fs as disk, io::AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 
+struct Receiver {
+    handle: String,
+    name: String,
+    output: String,
+    last: Option<(Instant, Value)>,
+}
 pub struct Library {
     root: PathBuf,
-    devices: Mutex<HashMap<String, (Instant, Value)>>,
-    key: Mutex<Option<String>>,
+    devices: Mutex<HashMap<String, Receiver>>,
 }
 impl Library {
     pub fn new(data: &std::path::Path) -> Self {
@@ -23,24 +28,25 @@ impl Library {
         Self {
             root,
             devices: Mutex::default(),
-            key: Mutex::default(),
         }
     }
     pub fn disconnect(&self) {
-        *self.key.lock().unwrap() = None;
         self.devices.lock().unwrap().clear()
     }
-    fn check(&self, h: &HeaderMap) -> Result<(), (StatusCode, String)> {
-        let key = self.key.lock().unwrap();
-        if key
-            .as_ref()
-            .is_some_and(|k| h.get("authorization").is_some_and(|v| v == k))
-        {
-            Ok(())
-        } else {
-            Err(denied())
-        }
+    fn list(&self) -> Value {
+        let devices = self.devices.lock().unwrap();
+        let mut rows=devices.values().map(|d|{
+       let report=d.last.as_ref().map(|(_,r)|r);
+       json!({"handle":d.handle,"name":d.name,"output":d.output,"online":d.last.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs()<3),"report":report})
+     }).collect::<Vec<_>>();
+        rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        json!(rows)
     }
+}
+fn credential(h: &HeaderMap) -> &str {
+    h.get("authorization")
+        .and_then(|x| x.to_str().ok())
+        .unwrap_or("")
 }
 fn operator(a: &App, h: &HeaderMap) -> Result<(), (StatusCode, String)> {
     if authorize(a, h)? != "operator" {
@@ -84,23 +90,64 @@ async fn library(State(a): State<Shared>, h: HeaderMap) -> Api {
             files.push(info)
         }
     }
-    let devices = a
-        .media
-        .devices
-        .lock()
-        .unwrap()
-        .values()
-        .map(|(at, v)| json!({"online":at.elapsed().as_secs()<3,"report":v}))
-        .collect::<Vec<_>>();
-    Ok(Json(
-        json!({"files":files,"devices":devices,"enabled":a.media.key.lock().unwrap().is_some()}),
-    ))
+    Ok(Json(json!({"files":files,"devices":a.media.list()})))
+}
+async fn list(State(a): State<Shared>, h: HeaderMap) -> Api {
+    operator(&a, &h)?;
+    Ok(Json(a.media.list()))
 }
 async fn enable(State(a): State<Shared>, h: HeaderMap, Json(v): Json<Value>) -> Api {
     operator(&a, &h)?;
-    let key = (v["enable"] == true).then(token);
-    *a.media.key.lock().unwrap() = key.clone();
-    a.media.devices.lock().unwrap().clear();
+    let mut devices = a.media.devices.lock().unwrap();
+    if let Some(handle) = v["handle"].as_str() {
+        let Some(key) = devices
+            .iter()
+            .find(|(_, d)| d.handle == handle)
+            .map(|(k, _)| k.clone())
+        else {
+            return Err(bad("Engine no longer registered".into()));
+        };
+        if v["remove"] == true {
+            devices.remove(&key);
+        } else {
+            let output = v["output"].as_str().unwrap_or("").trim();
+            if output.is_empty() || output.len() > 64 {
+                return Err(bad("Enter an output name".into()));
+            }
+            devices.get_mut(&key).unwrap().output = output.into();
+        }
+        return Ok(Json(json!({})));
+    }
+    if v["enable"] == false {
+        devices.clear();
+        return Ok(Json(json!({})));
+    }
+    let name = v["name"].as_str().unwrap_or("").trim();
+    let output = v["output"].as_str().unwrap_or("").trim();
+    if v["enable"] != true
+        || name.is_empty()
+        || name.len() > 64
+        || output.is_empty()
+        || output.len() > 64
+        || devices.len() >= 128
+    {
+        return Err(bad(
+            "Enter a computer name and output (128 engines maximum)".into(),
+        ));
+    }
+    if devices.values().any(|d| d.name.eq_ignore_ascii_case(name)) {
+        return Err(bad("Choose a unique computer name".into()));
+    }
+    let key = token();
+    devices.insert(
+        key.clone(),
+        Receiver {
+            handle: token(),
+            name: name.into(),
+            output: output.into(),
+            last: None,
+        },
+    );
     Ok(Json(json!({"key":key})))
 }
 #[derive(Deserialize)]
@@ -162,7 +209,18 @@ async fn download(
     h: HeaderMap,
     Path(hash): Path<String>,
 ) -> Result<Response, (StatusCode, String)> {
-    if a.media.check(&h).is_err() {
+    let paired = a
+        .media
+        .devices
+        .lock()
+        .unwrap()
+        .get(credential(&h))
+        .is_some_and(|d| {
+            d.last.as_ref().is_some_and(|(_, report)| {
+                report["id"].as_str() == h.get("x-player-id").and_then(|v| v.to_str().ok())
+            })
+        });
+    if !paired {
         operator(&a, &h)?
     }
     if !hash_ok(&hash) {
@@ -216,7 +274,6 @@ fn collect(
     Ok(())
 }
 async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>) -> Api {
-    a.media.check(&h)?;
     let id = report["id"]
         .as_str()
         .filter(|s| s.len() <= 64)
@@ -225,28 +282,30 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
     if report.to_string().len() > 4096 {
         return Err(bad("Oversized device report".into()));
     }
-    {
+    let output = {
         let mut devices = a.media.devices.lock().unwrap();
-        devices.retain(|_, (at, _)| at.elapsed().as_secs() < 3600);
-        if devices.len() >= 128 && !devices.contains_key(&id) {
-            return Err(bad("Device limit".into()));
+        let device = devices.get_mut(credential(&h)).ok_or_else(denied)?;
+        if id.is_empty() || device.last.as_ref().is_some_and(|(_, v)| v["id"] != id) {
+            return Err(denied());
         }
-        devices.insert(id, (Instant::now(), report));
-    }
+        device.last = Some((Instant::now(), report));
+        device.output.clone()
+    };
     let d = a.desk.lock().unwrap();
     let mut clips = vec![];
     let t = d.show.main_index().map(|i| &d.show.timelines[i]);
     if let Some(t) = t {
         collect(&d.show, t, 0., (0., f64::MAX), &mut clips, &mut 1024).map_err(bad)?
     }
+    clips.retain(|x| x["clip"]["output"] == output);
     Ok(Json(
-        json!({"clips":clips,"position":t.map_or(0.,|t|t.position),"playing":t.is_some_and(|t|t.playing),"revision":d.rev}),
+        json!({"output":output,"clips":clips,"position":t.map_or(0.,|t|t.position),"playing":t.is_some_and(|t|t.playing),"revision":d.rev}),
     ))
 }
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/media", get(library).post(upload))
         .route("/media/{hash}", get(download))
-        .route("/playback/link", post(enable))
+        .route("/playback/link", get(list).post(enable))
         .route("/playback/clock", post(clock))
 }

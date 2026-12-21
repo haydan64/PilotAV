@@ -507,7 +507,7 @@
               title="One shared track for all selected fixtures"
             >
               + Shared track</button
-            ><button id="mediaOpen">Media…</button
+            ><button id="mediaOpen">+ Media clip</button
             ><button id="embed">+ Embed timeline</button
             ><button id="marker" title="Add a cue at the playhead">
               + Cue
@@ -693,6 +693,71 @@
             </aside>
           </div>
         </section>
+        <section id="Media" hidden>
+          <div class="libraryHead">
+            <h2>Media library</h2>
+            <button id="mediaRefresh">Refresh</button>
+          </div>
+          <div id="libraryPanel">
+            <div class="bar">
+              <input
+                type="search"
+                id="libraryQuery"
+                placeholder="Find a file"
+                aria-label="Find a file"
+              /><label
+                >Upload video or audio
+                <input type="file" id="mediaFile" accept="audio/*,video/*"
+              /></label>
+            </div>
+            <output id="uploadStatus" role="status"></output>
+            <div id="mediaRows"></div>
+          </div>
+        </section>
+        <section id="Playback" hidden>
+          <div class="libraryHead">
+            <h2>Playback engines</h2>
+            <button id="mediaOff">Disconnect all</button>
+          </div>
+          <div id="receiverPanel">
+            <form id="newReceiver" class="bar">
+              <label
+                >Computer name<input
+                  required
+                  maxlength="64"
+                  placeholder="Stage left"
+                  id="receiverName"
+              /></label>
+              <label
+                >Receive output<input
+                  required
+                  maxlength="64"
+                  value="Program"
+                  id="receiverOutput"
+                  list="outputs"
+              /></label>
+              <button class="primary" id="mediaLink">+ Add engine</button>
+            </form>
+            <p>
+              Run PilotAV Playback on each computer. Enter
+              <strong id="showAddress"></strong> and its own key. Assign the
+              same output to mirror displays.
+            </p>
+            <div id="keyPanel" hidden>
+              <label
+                ><span id="keyName"></span>
+                <input
+                  id="mediaKey"
+                  readonly
+                  size="36"
+                  aria-label="Playback key"
+              /></label>
+              <button id="hideKey">Hide key</button>
+            </div>
+            <output id="receiverStatus" role="status"></output>
+            <div id="mediaDevices"></div>
+          </div>
+        </section>
         <section id="Status" hidden>
           <div class="bar" id="statusTabs">
             <button data-panel="engineStats" aria-pressed="true">
@@ -780,28 +845,13 @@
       aria-label="Timeline actions"
       hidden
     ></div>
+    <datalist id="outputs"></datalist>
     <dialog id="mediaDialog">
       <form id="mediaForm">
         <div class="row">
           <h2 id="mediaTitle">Playback</h2>
           <button type="button" id="mediaClose">Close</button>
         </div>
-        <fieldset>
-          <legend>Playback Engines</legend>
-          <div class="row">
-            <button type="button" id="mediaLink">Enable playback</button
-            ><button type="button" id="mediaOff">Disconnect all</button
-            ><button type="button" id="mediaRefresh">Refresh</button>
-          </div>
-          <small id="mediaDevices"></small
-          ><input id="mediaKey" readonly hidden aria-label="Playback key" />
-        </fieldset>
-        <label
-          >Upload video or audio<input
-            type="file"
-            id="mediaFile"
-            accept="audio/*,video/*"
-        /></label>
         <input
           id="mediaSearch"
           type="search"
@@ -817,7 +867,11 @@
         <small id="mediaUsage"></small>
         <div class="mediaFields">
           <label
-            >Output<input required id="mediaOutput" maxlength="64"
+            >Output<input
+              required
+              list="outputs"
+              id="mediaOutput"
+              maxlength="64"
           /></label>
           <label
             >Timeline start (s)<input

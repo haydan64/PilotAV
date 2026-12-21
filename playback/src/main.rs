@@ -38,7 +38,7 @@ struct Player {
     output: String,
     ready: Mutex<HashSet<String>>,
     transfer: Mutex<String>,
-    report: Mutex<Value>,
+    report: Mutex<Option<(Instant, Value)>>,
     clock: Mutex<Option<(Instant, Value)>>,
     grace: f64,
     sink: output::Sink,
@@ -73,6 +73,7 @@ impl Player {
             .method(if data.is_some() { "POST" } else { "GET" })
             .header("host", self.host.to_string())
             .header("authorization", &self.key)
+            .header("x-player-id", &self.id)
             .header("content-type", "application/json")
             .body(Full::new(Bytes::from(
                 data.map(|x| x.to_string()).unwrap_or_default(),
@@ -90,7 +91,7 @@ impl Player {
         Ok(r.into_body())
     }
     async fn poll(&self) -> Result<()> {
-        let report = json!({"id":self.id,"name":self.name,"output":self.output,"version":env!("CARGO_PKG_VERSION"),"transfer":*self.transfer.lock().unwrap(),"renderer":*self.report.lock().unwrap()});
+        let report = json!({"id":self.id,"name":self.name,"output":self.output,"version":env!("CARGO_PKG_VERSION"),"transfer":*self.transfer.lock().unwrap(),"renderer":self.report.lock().unwrap().as_ref().filter(|(at,_)|at.elapsed().as_secs()<3).map(|(_,r)|r)});
         let now = Instant::now();
         let body = self.request("/playback/clock", Some(report)).await?;
         let mut v: Value = serde_json::from_slice(
@@ -99,8 +100,9 @@ impl Player {
                 .await?
                 .to_bytes(),
         )?;
+        let route = v["output"].as_str().unwrap_or(&self.output).to_owned();
         let clips = v["clips"].as_array_mut().ok_or("Invalid schedule")?;
-        clips.retain(|x| x["clip"]["output"] == self.output);
+        clips.retain(|x| x["clip"]["output"] == route);
         *self.clock.lock().unwrap() = Some((now + now.elapsed() / 2, v));
         Ok(())
     }
@@ -191,7 +193,7 @@ impl Player {
 }
 async fn clock(State(p): State<Shared>, Json(report): Json<Value>) -> Json<Value> {
     if report.to_string().len() < 1500 {
-        *p.report.lock().unwrap() = report;
+        *p.report.lock().unwrap() = Some((Instant::now(), report));
     }
     let lock = p.clock.lock().unwrap();
     let Some((at, v)) = &*lock else {
@@ -203,7 +205,7 @@ async fn clock(State(p): State<Shared>, Json(report): Json<Value>) -> Json<Value
         x["ready"] = json!(ready.contains(x["clip"]["hash"].as_str().unwrap_or("")))
     }
     Json(
-        json!({"clock":clock,"age":at.elapsed().as_secs_f64(),"grace":p.grace,"transfer":*p.transfer.lock().unwrap(),"output":p.output,"sink":p.sink.status()}),
+        json!({"clock":clock,"age":at.elapsed().as_secs_f64(),"grace":p.grace,"transfer":*p.transfer.lock().unwrap(),"output":clock["output"].as_str().unwrap_or(&p.output),"sink":p.sink.status()}),
     )
 }
 fn range(header: Option<&str>, size: u64) -> Option<(u64, u64)> {
@@ -282,11 +284,11 @@ fn prompt(name: &str, label: &str, default: &str) -> String {
 #[tokio::main]
 async fn main() -> Result<()> {
     let host = prompt("SHOW", "Show Engine IP:port", "127.0.0.1:8731").parse()?;
-    let key = prompt("PLAYBACK_KEY", "Playback key from Timeline > Media", "");
+    let key = prompt("PLAYBACK_KEY", "Individual key from Playback", "");
     if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid Playback key".into());
     }
-    let output = prompt("OUTPUT", "Output name", "Program");
+    let output = setting("OUTPUT", "Program");
     let root = PathBuf::from(setting("CACHE", "pilotav-cache"));
     fs::create_dir_all(&root).await?;
     let identity = root.join("identity");
@@ -314,7 +316,12 @@ async fn main() -> Result<()> {
         root,
         id,
         output,
-        name: setting("PLAYER_NAME", "PilotAV Playback"),
+        name: setting(
+            "PLAYER_NAME",
+            &env::var("COMPUTERNAME")
+                .or_else(|_| env::var("HOSTNAME"))
+                .unwrap_or_else(|_| "PilotAV Playback".into()),
+        ),
         grace,
         ready: Mutex::default(),
         transfer: Mutex::default(),

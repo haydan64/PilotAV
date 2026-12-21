@@ -63,17 +63,43 @@ async function launch(role, opts) {
     await desk.goto(base + "/#Timeline");
     await desk.fill("#password", "operator-test");
     await desk.click("#login button");
-    await desk.click("#mediaOpen");
+    await desk.click('[data-page="Media"]');
     await desk.setInputFiles("#mediaFile", path.resolve(process.argv[2]));
     await desk.waitForFunction(() =>
-      document.querySelector("#mediaMsg").textContent.includes("Uploaded"),
+      document.querySelector("#uploadStatus").textContent.includes("Uploaded"),
     );
-    await desk.fill("#mediaStart", "9.45");
+    await desk.click('[data-page="Playback"]');
+    await desk.fill("#receiverName", "Stage");
     await desk.click("#mediaLink");
     await desk.waitForSelector("#mediaKey:visible");
     const key = await desk.inputValue("#mediaKey");
+    await desk.fill("#receiverName", "Lobby");
+    await desk.fill("#receiverOutput", "Lobby screen");
+    await desk.click("#mediaLink");
+    await desk.waitForFunction(() =>
+      document.querySelector("#keyName").textContent.includes("Lobby"),
+    );
+    const second = await desk.inputValue("#mediaKey");
+    assert.notEqual(key, second);
+    await desk.click('[data-page="Timeline"]');
+    await desk.click("#mediaOpen");
+    await desk.waitForSelector("#mediaList option", { state: "attached" });
+    await desk.selectOption("#mediaList", { index: 0 });
+    await desk.fill("#mediaStart", "9.45");
     await desk.click("#mediaSave");
-    await desk.waitForSelector("[data-media]");
+    await desk.waitForSelector("[data-media]").catch(async (e) => {
+      console.log(
+        await desk.evaluate(() => [
+          mediaEdit,
+          $("mediaMsg").textContent,
+          $("feedback").textContent,
+          $("mediaLength").value,
+          $("mediaList").selectedIndex,
+          view,
+        ]),
+      );
+      throw e;
+    });
     await edit("transport", { mode: "seek", position: 23.45 });
     const local = await launch("playback", {
       PILOTAV_CACHE: root + "/cache",
@@ -83,13 +109,35 @@ async function launch(role, opts) {
       PILOTAV_OUTPUT: "Program",
       PILOTAV_GRACE: "1",
     });
+    const other = await launch("playback", {
+      PILOTAV_CACHE: root + "/second",
+      PILOTAV_PLAYBACK_PORT: "0",
+      PILOTAV_PLAYBACK_KEY: second,
+      PILOTAV_SHOW: new URL(base).host,
+      PILOTAV_GRACE: "1",
+    });
+    const lobby = await browser.newPage();
+    await lobby.goto(other);
+    await lobby.waitForFunction(() => data?.clock?.output === "Lobby screen");
+    assert.equal(await lobby.evaluate(() => data.clock.clips.length), 0);
+    await desk.click('[data-page="Playback"]');
+    const row = desk.locator("#mediaDevices tr").filter({ hasText: "Lobby" });
+    await row.locator("[data-route]").click();
+    await desk.fill("#answer", "Program");
+    await desk.click('#question [value="ok"]');
+    await lobby.waitForFunction(() => data?.clock?.clips?.[0]?.ready);
+    await lobby.check("#mute");
+    await lobby.click("#start");
+    await lobby.waitForFunction(() => Math.abs(report.frame - 14) < 0.04);
     const page = await browser.newPage();
     page.on("pageerror", console.error);
     page.setDefaultTimeout(10000);
     await page.goto(local);
     await page.check("#mute");
     await page.click("#start");
-    const read = async () => (await api("media")).devices[0]?.report?.renderer;
+    const read = async () =>
+      (await api("playback/link")).find((d) => d.name === "Stage")?.report
+        ?.renderer;
     const wait = async (test) => {
       for (let i = 0; i < 100; i++) {
         const report = await read();
@@ -107,6 +155,23 @@ async function launch(role, opts) {
       );
     };
     await wait((r) => Math.abs(r.frame - 14) < 0.04);
+    const both = await api("playback/link");
+    assert.equal(both.length, 2);
+    assert.ok(both.every((d) => d.online && d.report.renderer.running));
+    assert.notEqual(both[0].report.id, both[1].report.id);
+    const duplicate = await fetch(base + "/playback/clock", {
+      method: "POST",
+      headers: { Authorization: key, "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "different-computer" }),
+    });
+    assert.equal(duplicate.status, 401);
+    await row.locator("[data-remove]").click();
+    await desk.click('#question [value="ok"]');
+    await lobby.waitForFunction(() => data?.clock?.revoked);
+    assert.equal((await api("playback/link")).length, 1);
+    console.log(
+      "Two receivers mirrored Program, rejected key reuse and disconnected independently",
+    );
     await edit("transport", { mode: "play" });
     await wait((r) => r.frame > 14.6 && Math.abs(r.frame - r.target) < 0.15);
     await edit("transport", { mode: "pause" });

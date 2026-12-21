@@ -1,6 +1,6 @@
 # PilotAV
 
-[Install Show Engine and Playback together or separately](docs/playback.md). Use **Timeline → Media** for file playback, output routing, receiver status and synchronization.
+[Install Show Engine and Playback together or separately](docs/playback.md). Use **Media** for files, **Playback** for receiver pairing and routing, and **Timeline → + Media clip** for programming.
 
 A local Rust show controller with a browser lighting console. This is an early development build. The [complete product specification](docs/requirements.md) and [roadmap](docs/roadmap.md) include work that has yet to ship.
 
