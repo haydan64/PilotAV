@@ -1,10 +1,10 @@
-//! The packager appends Show, Playback and their lengths to this executable.
+//! The packager appends Show, Playback, optional Windows camera and their lengths to this executable.
 use std::{
     env, fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::PathBuf,
 };
-const TAG: &[u8; 8] = b"PAVSET01";
+const TAG: &[u8; 8] = b"PAVSET02";
 fn choose(label: &str) -> io::Result<String> {
     print!("{label} ");
     io::stdout().flush()?;
@@ -14,17 +14,20 @@ fn choose(label: &str) -> io::Result<String> {
 }
 fn main() -> io::Result<()> {
     let mut source = fs::File::open(env::current_exe()?)?;
-    let len = source.seek(SeekFrom::End(-24))?;
-    let mut footer = [0; 24];
+    let len = source.seek(SeekFrom::End(-32))?;
+    let mut footer = [0; 32];
     source.read_exact(&mut footer)?;
-    if &footer[16..] != TAG {
+    if &footer[24..] != TAG {
         return Err(io::Error::other(
             "Build installer with python tools/package.py",
         ));
     }
     let show = u64::from_le_bytes(footer[..8].try_into().unwrap());
     let playback = u64::from_le_bytes(footer[8..16].try_into().unwrap());
+    let camera = u64::from_le_bytes(footer[16..24].try_into().unwrap());
     let start = len
+        .checked_sub(camera)
+        .ok_or(io::Error::other("Invalid camera payload"))?
         .checked_sub(show)
         .and_then(|n| n.checked_sub(playback))
         .ok_or(io::Error::other("Invalid package"))?;
@@ -59,11 +62,21 @@ fn main() -> io::Result<()> {
     for (component, enabled, offset, bytes) in [
         ("pilotav-show", selected.0, start, show),
         ("pilotav-playback", selected.1, start + show, playback),
+        (
+            "pilotav_camera.dll",
+            selected.1 && camera > 0,
+            start + show + playback,
+            camera,
+        ),
     ] {
         if !enabled {
             continue;
         }
-        let dest = dir.join(format!("{component}{}", env::consts::EXE_SUFFIX));
+        let dest = if component.ends_with(".dll") {
+            dir.join(component)
+        } else {
+            dir.join(format!("{component}{}", env::consts::EXE_SUFFIX))
+        };
         let tmp = dir.join(format!("{component}.install-{}", std::process::id()));
         let mut out = fs::File::create_new(&tmp)?;
         source.seek(SeekFrom::Start(offset))?;

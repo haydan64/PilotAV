@@ -1,6 +1,6 @@
 # PilotAV Playback
 
-Run PilotAV-Setup and choose Engine, Playback or Both. The console installer copies the selected executables and documentation to your chosen directory. It leaves shows, configuration, caches and unselected components in place. Close any running copy in that directory before upgrading. Start the desired executable from that folder. No services or drivers are installed.
+Run PilotAV-Setup and choose Engine, Playback or Both. The console installer copies the selected executables and documentation to your chosen directory. It leaves shows, configuration, caches and unselected components in place. Close any running copy in that directory before upgrading. Start the desired executable from that folder. The Windows Playback install includes pilotav_camera.dll. Close capture applications before upgrading. No services or kernel drivers are installed.
 
 ## First playback
 
@@ -29,13 +29,14 @@ To transfer ownership, choose **Remove** in the owning console. An offline recei
 
 ## Output adapters
 
-Display outputs use browser decoding and the default audio device. Optional adapters receive video only and require installed runtimes. All destination choices are made in Show Engine. Keep executable paths under the control of the local installer.
+Display outputs use browser decoding and the default audio device. Optional adapters receive video only. Some need additional runtimes. All destination choices are made in Show Engine. Keep executable paths under the control of the local installer.
 
-- **camera** uses Python with numpy, pyvirtualcam and an installed compatible virtual camera driver. Set PILOTAV_PYTHON to the interpreter path if needed.
+- **Virtual camera** on 64-bit Windows uses the bundled Rust DirectShow source. Set the output name to Program, for example, and choose **Start**. In 64-bit OBS on that computer, running as the same Windows user, add a **Video Capture Device** and choose **PilotAV Program**. Use the device default resolution and frame rate. Each camera has one fixed format while active. Use distinct output names to publish independent cameras. After a format change, reopen the capture device. Stop removes the current user's camera registrations and existing captures go black. After an abnormal exit, start and stop the same named outputs to clear stale registrations. Media Foundation-only clients and 32-bit clients are unsupported.
+- Other platforms retain the Python adapter with NumPy, pyvirtualcam and a compatible installed camera driver. Set PILOTAV_PYTHON to the interpreter path if needed. Use one virtual camera on those systems.
 - **omt** uses the trusted 64-bit libomt and libvmx runtimes installed beside the Playback executable. PILOTAV_LIBOMT can also point to an absolute library path. Choose the OMT source name in Configure.
 - **SRT** sends H.264 MPEG-TS as an SRT caller. Start a listener first. Set PILOTAV_FFMPEG to an FFmpeg executable with libx264 and libsrt. This output has no passphrase configuration. Use a protected network.
 
-The adapter worker bounds queued frames, drops excess frames and exits after inactivity. Validate throughput, timing and driver support on the target machine before use. There is no genlock or hard frame guarantee. Network audio, automatic discovery, advanced composition and seamless live output switching remain future work.
+The adapter worker bounds queued frames and drops excess frames when busy. Windows cameras stay registered until Stop and output black after two seconds without a new frame. Validate throughput, timing and driver support on the target machine before use. There is no genlock or hard frame guarantee. Network audio, automatic discovery, advanced composition and seamless live output switching remain future work.
 
 ## Configuration and builds
 

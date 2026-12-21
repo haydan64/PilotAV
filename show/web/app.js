@@ -4373,10 +4373,11 @@ function addDestination(out) {
     );
     card.querySelector("small").textContent = display
       ? "Audio uses the computer’s default device."
-      : "Video only · Requires " +
+      : mode === "camera"
+        ? "Windows · Start to list PilotAV + the output name in OBS under Video Capture Device. Video only."
+        : "Video only · Requires " +
         {
           omt: "libomt and libvmx",
-          camera: "pyvirtualcam and a camera driver",
           srt: "FFmpeg with SRT and H.264",
         }[mode] +
         " on the Playback computer.";
