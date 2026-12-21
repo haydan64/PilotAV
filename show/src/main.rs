@@ -297,6 +297,10 @@ enum Action {
         index: Option<usize>,
         layout: Option<magic::Sheet>,
     },
+    LabelFixtures {
+        ids: Vec<u32>,
+        label: String,
+    },
     EditPatch {
         edit: patch_edit::PatchEdit,
     },
@@ -795,6 +799,20 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     };
     let mut selection = r.selection.clone();
     let mut remember = false;
+    // Older clients send relabel through EditPatch. Both paths change metadata only.
+    let label_edit = match &r.action {
+        LabelFixtures { ids, label } => Some((ids, label)),
+        EditPatch {
+            edit: patch_edit::PatchEdit::Label { label },
+        } => Some((&r.selection, label)),
+        _ => None,
+    };
+    if let Some((ids, label)) = label_edit {
+        d.show.label_fixtures(ids, label).map_err(bad)?;
+        d.rev += 1;
+        d.last = format!("{user} · edited fixture labels");
+        return Ok(Json(json!({"selection":selection,"rev":d.rev})));
+    }
     match &r.action {
         // Transport changes only the clock. Avoid cloning and validating
         // the whole rig under the playback lock on every pointer movement.

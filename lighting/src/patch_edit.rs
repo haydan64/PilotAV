@@ -23,25 +23,32 @@ pub enum PatchEdit {
 }
 
 impl Show {
-    /// Commit the complete selection or leave the show unchanged.
-    pub fn edit_patch(&mut self, ids: &[u32], edit: &PatchEdit) -> Result<Vec<u32>> {
+    fn check_fixtures(&self, ids: &[u32]) -> Result<()> {
         if ids.is_empty()
             || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
             || ids.iter().any(|id| !self.patch.fixtures.contains_key(id))
         {
             return Err("Select unique patched channels".into());
         }
+        Ok(())
+    }
+
+    // Validate the entire selection before changing any display names.
+    pub fn label_fixtures(&mut self, ids: &[u32], label: &str) -> Result<()> {
+        self.check_fixtures(ids)?;
+        for id in ids {
+            self.patch.fixtures.get_mut(id).unwrap().label = label.to_owned();
+        }
+        Ok(())
+    }
+
+    /// Commit the complete selection or leave the show unchanged.
+    pub fn edit_patch(&mut self, ids: &[u32], edit: &PatchEdit) -> Result<Vec<u32>> {
+        self.check_fixtures(ids)?;
         let mut next = self.clone();
         let selected = match edit {
             PatchEdit::Label { label } => {
-                for id in ids {
-                    next.patch
-                        .fixtures
-                        .get_mut(id)
-                        .unwrap()
-                        .label
-                        .clone_from(label);
-                }
+                next.label_fixtures(ids, label)?;
                 ids.to_vec()
             }
             PatchEdit::Remove => {

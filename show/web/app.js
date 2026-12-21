@@ -546,13 +546,44 @@ submit("patch", async (p) => {
           p.profile.split(",").length);
   }
 });
+$("cancelLabel").onclick = () => $("labelDialog").close();
+$("labelFixtures").onclick = () => {
+  if (!selection.length || state.user !== "operator") return;
+  // A linked Magic Sheet may change the selection while the dialog is open.
+  const ids = selection.slice(),
+    rev = state.rev,
+    input = $("newLabel");
+  const labels = new Set(ids.map((id) => state.show.patch.fixtures[id].label));
+  const mixed = labels.size > 1;
+  $("labelChannels").textContent = "Ch " + ids.join(", ");
+  $("labelError").textContent = "";
+  $("labelHint").textContent = mixed
+    ? "This replaces all selected labels."
+    : "Leave blank to clear the label.";
+  input.value = mixed ? "" : labels.values().next().value;
+  input.placeholder = mixed ? "Multiple labels" : "";
+  $("applyLabel").textContent =
+    ids.length === 1 ? "Apply" : "Apply to " + ids.length;
+  $("labelDialog").showModal();
+  input.select();
+  submit("labelForm", async () => {
+    if (
+      mixed &&
+      !input.value &&
+      !confirm("Clear all " + ids.length + " fixture labels?")
+    )
+      return;
+    if (await send({ op: "labelFixtures", ids, label: input.value, rev }))
+      $("labelDialog").close();
+    else $("labelError").textContent = $("feedback").textContent;
+  });
+};
 function patchFields() {
   const op = val("operation");
   const place = op === "repatch" || op === "duplicate";
   $("moveFields").hidden = $("allowWrap").hidden = !place;
   $("newUniverse").disabled = $("newAddress").disabled = !place;
   $("copyFirst").hidden = $("newChannel").disabled = op !== "duplicate";
-  $("editLabel").hidden = op !== "label";
   $("removeWarning").hidden = op !== "remove";
   $("applyPatch").textContent = op === "remove" ? "Remove fixtures" : "Apply";
   $("patchError").textContent = "";
@@ -565,7 +596,6 @@ $("manage").onclick = () => {
   if (!source) return;
   const rev = state.rev;
   $("editIds").textContent = selection.join(", ");
-  $("newLabel").value = source.label;
   $("newUniverse").value = source.universe || "";
   $("newAddress").value = source.address || "";
   $("newChannel").value = Number(Object.keys(fixtures).at(-1)) + 1;
@@ -576,7 +606,6 @@ $("manage").onclick = () => {
   submit("editPatch", async () => {
     const mode = val("operation");
     const edit = { mode };
-    if (mode === "label") edit.label = val("newLabel");
     if (mode === "duplicate") edit.first = num("newChannel");
     if (mode === "repatch" || mode === "duplicate") {
       edit.universe = num("newUniverse");
@@ -727,6 +756,7 @@ function draw(changed, frameChanged = true) {
     release.textContent =
       (release.disabled ? "Locating Ch " : "End Locate · Ch ") + state.locating;
   $("mode").className = armed || obsActive ? "live" : "";
+  $("labelFixtures").disabled = !selection.length || user !== "operator";
   $("manage").disabled = armed || !selection.length || user !== "operator";
   updateSelectionLabels();
   $("last").textContent = user + " / " + state.last;
@@ -1909,6 +1939,7 @@ document.addEventListener("keydown", (e) => {
     $("sceneDialog").open ||
     $("newTracks").open ||
     $("msCreate").open ||
+    $("labelDialog").open ||
     $("patchDialog").open ||
     $("blind").open ||
     $("question").open ||

@@ -325,6 +325,16 @@ h1 {
 dialog {
   width: auto;
 }
+#labelDialog {
+  width: min(400px, 94vw);
+}
+#labelChannels {
+  display: block;
+  max-height: 6em;
+  overflow: auto;
+  margin-bottom: 12px;
+  color: var(--accent);
+}
 dialog .row {
   margin-top: 14px;
 }

@@ -75,6 +75,7 @@
               placeholder="Search patch or group 1"
             /><label><input type="checkbox" id="lit" /> On only</label
             ><button id="all">Select visible</button>
+            <button id="labelFixtures" disabled>Edit label</button>
             <button id="manage" disabled>Edit selection</button
             ><span class="space"></span><small id="total"></small>
           </div>
@@ -732,6 +733,19 @@
         </div>
       </form>
     </dialog>
+    <dialog id="labelDialog">
+      <form id="labelForm">
+        <h2>Edit fixture label</h2>
+        <output id="labelChannels"></output>
+        <label>Label<input id="newLabel" autocomplete="off" /></label>
+        <small id="labelHint"></small>
+        <output id="labelError" class="err"></output>
+        <div class="row">
+          <button class="primary" id="applyLabel">Apply</button>
+          <button type="button" id="cancelLabel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="patchDialog">
       <form id="editPatch">
         <h2>Selected fixtures</h2>
@@ -741,7 +755,6 @@
           <select id="operation">
             <option value="repatch">Repatch in selection order</option>
             <option value="duplicate">Duplicate at home values</option>
-            <option value="label">Relabel</option>
             <option value="remove">Remove unused fixtures</option>
           </select>
         </label>
@@ -774,7 +787,6 @@
         <label id="allowWrap"
           ><input type="checkbox" id="wrap" /> Continue in next universe</label
         >
-        <label id="editLabel">New label<input id="newLabel" /></label>
         <small id="removeWarning"
           >Removal also clears timeline undo and redo history.</small
         >

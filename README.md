@@ -42,9 +42,9 @@ Open Status in a second tab. Show Engine reports actual cycle intervals, includi
 
 ## Changing the patch
 
-In Fixtures, select a row, Shift-click a range or Ctrl-click channels in the desired order. Choose Edit selection while disarmed. Repatch packs the selected fixtures consecutively from the new address, preserving their channel numbers, programming and group references. Enable Continue in next universe to skip to address 1 when the next fixture would cross slot 512. An address collision rejects the entire operation.
+In Fixtures, select a row, Shift-click a range or Ctrl-click channels in the desired order. Choose **Edit label** to rename the selected fixtures even while armed. A blank label clears the name. Save the show to keep the change. For address changes choose Edit selection while disarmed. Repatch packs the selected fixtures consecutively from the new address, preserving their channel numbers, programming and group references. Enable Continue in next universe to skip to address 1 when the next fixture would cross slot 512. An address collision rejects the entire operation.
 
-Duplicate copies fixture labels and profiles to consecutive unused channels at home values. It leaves recorded cues and group membership unchanged. Dynamic tracks targeting all fixtures will also control new channels. Relabel changes every selected label. Removal requires unused channels and clears timeline undo history so an old edit cannot bind to a reused channel.
+Duplicate copies fixture labels and profiles to consecutive unused channels at home values. It leaves recorded cues and group membership unchanged. Dynamic tracks targeting all fixtures will also control new channels. Removal requires unused channels and clears timeline undo history so an old edit cannot bind to a reused channel.
 
 ## Configuration
 

@@ -56,6 +56,7 @@ def run(protocol, port, multicast=False):
             edit("arm", status=403, enable=True)
             edit("obs", status=403, index=0)
             edit("locate", enable=True, status=403, id=21)
+            edit("labelFixtures", ids=[21], label="Blocked", status=403)
             request("obs/scenes",status=403)
             request("obs/sources", dict(scene="Intro"), status=403)
             edit("magic", status=403, layout=dict(name="Test", items=[]))
@@ -67,6 +68,7 @@ def run(protocol, port, multicast=False):
             if protocol=="sacn" and not multicast:
                 before=request("state")
                 edit("locate", enable=True, id=21)
+                edit("labelFixtures", ids=[21], label="Front")
                 time.sleep(.3)
                 flash=request("state")
                 assert flash["locating"]==21 and flash["dmx"]["1"][:6]==[255]*3+[191]*3
@@ -246,7 +248,18 @@ def run(protocol, port, multicast=False):
                 assert int.from_bytes(packet[113:115], "big") == 300
             assert len(packet) == (638 if protocol == "sacn" else 530)
             assert packet[-512:-488] == bytes([191]*24)
-            edit("editPatch", selection=[21], edit=dict(mode="label", label="Live"), status=400)
+            before=request("state")
+            edit("labelFixtures", ids=[21,9999], label="Invalid",status=400)
+            assert request("state")["show"]==before["show"]
+            edit("editPatch", selection=[21], edit=dict(mode="label", label="Live"))
+            edit("labelFixtures", ids=[21,22], label="Stage left")
+            renamed=request("state")
+            assert renamed["armed"] and renamed["generation"]==before["generation"]
+            assert renamed["dmx"]==before["dmx"] and renamed["values"]==before["values"]
+            for channel in ["21","22"]:
+                before["show"]["patch"]["fixtures"][channel]["label"]="Stage left"
+            assert renamed["show"]==before["show"]
+            edit("editPatch",selection=[21],edit=dict(mode="repatch", universe=2,address=1,wrap=False),status=400)
             edit("arm", enable=False)
             edit("transport", index=0, mode="play")
             running = request("state")
@@ -262,6 +275,7 @@ def run(protocol, port, multicast=False):
             edit("new", name="Second")
             edit("open", name="First", backup=False)
             s = request("state")
+            assert s["show"]["patch"]["fixtures"]["21"]["label"]=="Stage left"
             assert s["show"]["timelines"][0]["obs_track"] == {"start": 2.5,"clips": scenes}
             assert s["obs"]["timeline"] is None
             assert len(s["show"]["magic"]) == 1
