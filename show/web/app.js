@@ -253,7 +253,7 @@ if (deskLink)
       selection = next;
       updateSelectionLabels();
       if (view === "Magic") magic.draw();
-      if (view === "Fixtures") draw(true);
+      if (view === "Fixtures" || view === "Groups") draw(true);
     }
     if (data.done) sync();
   };
@@ -653,7 +653,16 @@ $("manage").onclick = () => {
     else $("patchError").textContent = $("feedback").textContent;
   });
 };
-submit("group", (g) => send({ op: "group", id: +g.id, members: g.members }));
+const groupEditor = createGroupEditor();
+submit("group", async (g) => {
+  const rev = state.rev;
+  if (
+    state.show.patch.groups[g.id] &&
+    !(await ask("Replace the members of Group " + g.id + "?"))
+  )
+    return;
+  return send({ op: "group", id: +g.id, members: g.members, rev });
+});
 submit("route", (r) =>
   send({ op: "map", logical: +r.logical, output: +r.output }),
 );
@@ -807,7 +816,7 @@ function draw(changed, frameChanged = true) {
           '">G' +
           n +
           " · " +
-          ids.join(", ") +
+          esc(groupDisplayName(show, n) || ids.join(", ")) +
           "</button>",
       )
       .join("");
@@ -819,7 +828,8 @@ function draw(changed, frameChanged = true) {
         }),
     );
   }
-  if (view === "Magic") magic.draw();
+  if (view === "Groups") groupEditor.draw(changed);
+  else if (view === "Magic") magic.draw();
   else if (view === "Fixtures") {
     drawLabelEditor();
     if (!frameChanged) return;

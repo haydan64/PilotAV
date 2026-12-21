@@ -1485,3 +1485,110 @@ button[aria-label] .deskIcon:only-child {
   background: transparent;
   border: 0;
 }
+
+.groupGrid {
+  display: grid;
+  grid-template-columns: minmax(190px, 0.85fr) minmax(330px, 1.5fr) minmax(
+      220px,
+      1fr
+    );
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+  background: var(--line);
+  gap: 1px;
+}
+.groupPane {
+  background: #151518;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  min-width: 0;
+  padding: 14px;
+}
+.groupPane:nth-child(2) {
+  background: #101113;
+}
+.groupPane .scroll {
+  min-height: 0;
+}
+.groupFields {
+  display: grid;
+  grid-template-columns: 105px 1fr;
+  gap: 10px;
+}
+.groupPane .scroll > button,
+#groupMembers > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 8px;
+  height: auto;
+  min-height: 42px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.groupPane .scroll > button:hover,
+#groupMembers > div:hover {
+  background: #20262b;
+}
+.groupPane .scroll > button[aria-pressed="true"] {
+  box-shadow: inset 3px 0 var(--accent);
+  background: #23343d;
+  color: #d7f2ff;
+}
+.groupPane b {
+  min-width: 36px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.groupPane span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.groupPane span small {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#groupMembers button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+#groupMembers div > small {
+  min-width: 22px;
+}
+#groupMessage {
+  font-size: 12px;
+}
+#groupMembers p {
+  color: #aaaeb3;
+  line-height: 1.6;
+}
+@media (max-width: 760px) {
+  .groupGrid {
+    display: flex;
+    flex-direction: column;
+  }
+  .groupPane {
+    flex: none;
+  }
+  .groupPane .scroll {
+    flex: none;
+    max-height: 38vh;
+  }
+  #groupList {
+    max-height: 120px;
+  }
+}

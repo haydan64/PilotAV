@@ -64,6 +64,11 @@ def run(protocol, port, multicast=False):
             edit("patch", first=21, count=8, fixture=dict(label="Front", profile="RGB", universe=1, address=1))
             request("action", dict(rev=1, action=dict(op="arm", enable=True)), 409)
             edit("group", id=1, members="21 Thru 28")
+            edit("group", id=2, members="22 + 21", name="Stage", create=True)
+            edit("group", id=2, members="23", name="Duplicate", create=True,status=400)
+            edit("group", id=2, members="24 + 21 + 22", name="Stage front", create=False)
+            edit("group", id=2, members="999", name="Invalid",create=False,status=400)
+            assert request("resolve",dict(expression="Group 2",selection=[]))["ids"]==[24,21,22]
             edit("command", line="Group 1 At 75")
             if protocol=="sacn" and not multicast:
                 before=request("state")
@@ -275,6 +280,8 @@ def run(protocol, port, multicast=False):
             edit("new", name="Second")
             edit("open", name="First", backup=False)
             s = request("state")
+            assert s["show"]["patch"]["groups"]["2"]==[24,21,22]
+            assert s["show"]["patch"]["group_names"]["2"]=="Stage front"
             assert s["show"]["patch"]["fixtures"]["21"]["label"]=="Stage left"
             assert s["show"]["timelines"][0]["obs_track"] == {"start": 2.5,"clips": scenes}
             assert s["obs"]["timeline"] is None

@@ -135,7 +135,13 @@ function createMagicSheets() {
         : k === "group" || k === "groupFader"
           ? Object.keys(patch.groups).map((id) => [
               id,
-              "Group " + id + " · " + patch.groups[id].length + " ch",
+              [
+                "Group " + id,
+                groupDisplayName(state.show, id),
+                patch.groups[id].length + " ch",
+              ]
+                .filter(Boolean)
+                .join(" · "),
             ])
           : k === "cue"
             ? Object.entries(cues).flatMap(([s, c]) =>
@@ -486,9 +492,9 @@ function createMagicSheets() {
       o.label ||
       {
         fixture: o.id,
-        group: "Group " + o.id,
+        group: groupDisplayName(state.show, o.id) || "Group " + o.id,
         fader: "Ch " + o.id,
-        groupFader: "Group " + o.id,
+        groupFader: groupDisplayName(state.show, o.id) || "Group " + o.id,
         level: "At " + o.level + "%",
         release: "Release",
         cue: o.sheet + " · GO " + o.number,

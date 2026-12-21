@@ -312,6 +312,8 @@ enum Action {
     Group {
         id: u32,
         members: String,
+        name: Option<String>,
+        create: Option<bool>,
     },
     Map {
         logical: u16,
@@ -472,8 +474,33 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 s.base.insert(first + u32::from(i), fixture.home()?);
             }
         }
-        Group { id, members } => {
+        Group {
+            id,
+            members,
+            name,
+            create,
+        } => {
+            if *id == 0 {
+                return Err("Group numbers start at 1".into());
+            }
+            if let Some(new) = create
+                && *new == s.patch.groups.contains_key(id)
+            {
+                return Err(if *new {
+                    "Group number already in use"
+                } else {
+                    "Group no longer exists"
+                }
+                .into());
+            }
             s.patch.groups.insert(*id, s.patch.select(members, ids)?);
+            if let Some(name) = name {
+                if name.trim().is_empty() {
+                    s.patch.group_names.remove(id);
+                } else {
+                    s.patch.group_names.insert(*id, name.trim().to_owned());
+                }
+            }
         }
         Map { logical, output } => {
             if !(1..=63999).contains(logical) || !(1..=63999).contains(output) {
@@ -1309,6 +1336,15 @@ async fn main() {
                 (
                     [("content-type", "text/javascript")],
                     include_str!("../web/magic.js"),
+                )
+            }),
+        )
+        .route(
+            "/groups.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/groups.js"),
                 )
             }),
         )

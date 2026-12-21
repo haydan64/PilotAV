@@ -8,6 +8,7 @@
     <script defer src="/brush.js"></script>
     <script defer src="/keys.js"></script>
     <script defer src="/magic.js"></script>
+    <script defer src="/groups.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
@@ -196,6 +197,65 @@
               </div>
               <div id="params"></div>
             </aside>
+          </div>
+        </section>
+        <section id="Groups" hidden>
+          <div class="bar">
+            <button class="primary" id="groupNew">+ New group</button>
+            <button id="groupSelect">Select members</button>
+            <span class="space"></span
+            ><output id="groupMessage" role="status"></output>
+            <button id="groupReset">Revert</button>
+            <button class="primary" id="groupSave">Save group</button>
+          </div>
+          <div class="groupGrid">
+            <div class="groupPane">
+              <h2 id="groupCount">Groups</h2>
+              <input
+                type="search"
+                id="groupFilter"
+                placeholder="Find group"
+                aria-label="Find group"
+              />
+              <div class="scroll" id="groupList"></div>
+            </div>
+            <div class="groupPane">
+              <div class="groupFields">
+                <label
+                  >Group number<input
+                    id="groupNumber"
+                    type="number"
+                    min="1"
+                    max="4294967295"
+                /></label>
+                <label
+                  >Group name<input
+                    id="groupName"
+                    maxlength="120"
+                    placeholder="Optional name"
+                /></label>
+              </div>
+              <div class="row">
+                <h2 id="memberCount">Members</h2>
+                <button id="groupAddSelection">Add selection</button>
+              </div>
+              <small>Member order sets the sequence for effects.</small>
+              <div class="scroll" id="groupMembers"></div>
+            </div>
+            <div class="groupPane">
+              <h2>Fixtures</h2>
+              <input
+                type="search"
+                id="groupSearch"
+                placeholder="Channel, label, model or address"
+                aria-label="Find fixtures"
+              />
+              <div class="row">
+                <small id="groupMatches"></small
+                ><button id="groupAddAll">Add visible</button>
+              </div>
+              <div class="scroll" id="groupPool"></div>
+            </div>
           </div>
         </section>
         <section id="Magic" hidden>

@@ -40,6 +40,12 @@ History travels with the archive and keeps up to ten earlier manual saves within
 
 Open Status in a second tab. Show Engine reports actual cycle intervals, including the longest interval since startup and a count of gaps of at least 50 ms. Automation priority lists timelines in track evaluation priority order, manual control and active cue sheets (newest first). Enter a channel to see which source controls each parameter. Lighting outputs lists logical and mapped universes with fixture counts and nonzero slots. Packet counts describe local sends only.
 
+## Fixture groups
+
+Open **Groups** and choose **New group**. PilotAV suggests the first unused number and starts with your current selection. Name the group, then click fixtures to add or remove them. Filter by channel, label, model or universe/address and choose **Add visible** to append the matches. **Add selection** appends channels from Fixtures or a linked Magic Sheet. Use the arrows to order members for effects.
+
+Select a group on the left to edit it. **Revert** discards draft changes. **Save group** updates the current show, including tracks that reference its number. Save the show file to keep edits across restarts. **Select members** sends the ordered channels to the programmer. Existing Magic Sheet captions are preserved and provide display names for unnamed groups.
+
 ## Changing the patch
 
 In Fixtures, select a row, Shift-click a range or Ctrl-click channels in the desired order. The left panel shows the selected channels. Type in **Label** and press Enter or click **Save label**, even while armed. With no selection the panel targets the channel in Locate. **Add new fixtures** is separate and available while disarmed. A blank label clears the name. Save the show to keep the change. For address changes choose Edit selection while disarmed. Repatch packs the selected fixtures consecutively from the new address, preserving their channel numbers, programming and group references. Enable Continue in next universe to skip to address 1 when the next fixture would cross slot 512. An address collision rejects the entire operation.

@@ -130,6 +130,8 @@ impl Locate {
 pub struct Patch {
     pub fixtures: Map<u32, Fixture>,
     pub groups: Map<u32, Vec<u32>>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub group_names: Map<u32, String>,
     pub routes: Map<u16, u16>,
 }
 impl Patch {
@@ -162,6 +164,13 @@ impl Patch {
                     return Err(format!("Overlap on {u}/{slot}"));
                 }
             }
+        }
+        if self
+            .group_names
+            .iter()
+            .any(|(id, name)| !self.groups.contains_key(id) || name.chars().count() > 120)
+        {
+            return Err("Group names must reference a group and fit in 120 characters".into());
         }
         for ids in self.groups.values() {
             if ids.is_empty()

@@ -126,7 +126,7 @@ pub fn create_from_patch(
         return Err("Choose an unused .pilotav filename".into());
     }
     let mut show = source.map(read).transpose()?.unwrap_or_default();
-    if !patch.groups.is_empty() || !patch.routes.is_empty() {
+    if !patch.groups.is_empty() || !patch.group_names.is_empty() || !patch.routes.is_empty() {
         return Err("Import fixtures only".into());
     }
     for (id, f) in patch.fixtures {
