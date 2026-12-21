@@ -34,6 +34,13 @@ impl Sink {
         let (tx, rx) = mpsc::sync_channel::<Bytes>(1);
         let msg = status.clone();
         std::thread::spawn(move || {
+            #[cfg(windows)]
+            if mode == "camera" {
+                if let Err(e) = camera(&out, rx) {
+                    *msg.lock().unwrap() = format!("Error: {e}");
+                }
+                return;
+            }
             while let Ok(first) = rx.recv() {
                 *msg.lock().unwrap() = mode.clone();
                 if let Err(e) = run(&out, first, &rx) {
@@ -63,6 +70,16 @@ impl Sink {
             },
         }
     }
+}
+#[cfg(windows)]
+fn camera(out: &Output, rx: mpsc::Receiver<Bytes>) -> Result<()> {
+    let dll = env::current_exe()?.with_file_name("pilotav_camera.dll");
+    let mut camera =
+        pilotav_camera::Publisher::start(&dll, &out.name, out.width, out.height, out.fps)?;
+    for frame in rx {
+        camera.send(&frame)?;
+    }
+    Ok(())
 }
 fn run(out: &Output, first: Bytes, rx: &mpsc::Receiver<Bytes>) -> Result<()> {
     let frames = std::iter::once(first).chain(std::iter::from_fn(|| {
@@ -107,15 +124,20 @@ fn run(out: &Output, first: Bytes, rx: &mpsc::Receiver<Bytes>) -> Result<()> {
             &format!("srt://{dest}?mode=caller&pkt_size=1316"),
         ]);
     } else if out.mode == "camera" {
-        cmd = Command::new(setting("PYTHON", "python"));
-        cmd.args([
-            "-u",
-            "-c",
-            include_str!("camera.py"),
-            &out.width.to_string(),
-            &out.height.to_string(),
-            &out.fps.to_string(),
-        ]);
+        #[cfg(windows)]
+        return Err("Use native camera worker".into());
+        #[cfg(not(windows))]
+        {
+            cmd = Command::new(setting("PYTHON", "python"));
+            cmd.args([
+                "-u",
+                "-c",
+                include_str!("camera.py"),
+                &out.width.to_string(),
+                &out.height.to_string(),
+                &out.fps.to_string(),
+            ]);
+        }
     } else {
         return Err("Choose camera, omt or srt:IP:port".into());
     }

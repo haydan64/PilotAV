@@ -84,9 +84,19 @@ version_check | 0.9.5 | MIT/Apache-2.0
 want | 0.3.2 | MIT
 wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+windows | 0.62.2 | MIT OR Apache-2.0
+windows-collections | 0.3.2 | MIT OR Apache-2.0
+windows-core | 0.62.2 | MIT OR Apache-2.0
+windows-future | 0.3.2 | MIT OR Apache-2.0
+windows-implement | 0.60.2 | MIT OR Apache-2.0
+windows-interface | 0.59.3 | MIT OR Apache-2.0
 windows-link | 0.101.0 | MIT OR Apache-2.0
 windows-link | 0.2.1 | MIT OR Apache-2.0
+windows-numerics | 0.3.1 | MIT OR Apache-2.0
+windows-result | 0.4.1 | MIT OR Apache-2.0
+windows-strings | 0.5.1 | MIT OR Apache-2.0
 windows-sys | 0.61.2 | MIT OR Apache-2.0
+windows-threading | 0.2.1 | MIT OR Apache-2.0
 wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT
 zerocopy-derive | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT

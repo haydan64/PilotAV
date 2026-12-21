@@ -23,6 +23,7 @@ impl Output {
     }
     pub fn valid(&self) -> bool {
         !self.name.trim().is_empty()
+            && !self.name.chars().any(char::is_control)
             && self.name.len() <= 64
             && self.source.len() <= 64
             && self.destination.len() <= 128
@@ -74,12 +75,12 @@ impl Config {
             && self.outputs.iter().all(Output::valid)
             && self.outputs.iter().enumerate().all(|(i, o)| {
                 self.outputs[..i].iter().all(|p| {
-                    !p.name.trim().eq_ignore_ascii_case(o.name.trim())
-                        && !(p.enabled
+                    !(p.name.trim().eq_ignore_ascii_case(o.name.trim())
+                        || p.enabled
                             && o.enabled
                             && p.mode == o.mode
-                            && (o.mode == "camera"
-                                || (o.mode != "window" && o.destination == p.destination)))
+                            && !matches!(o.mode.as_str(), "window" | "camera")
+                            && o.destination == p.destination)
                 })
             })
     }
@@ -95,4 +96,15 @@ fn reject_bad_destinations() {
     assert!(c.valid());
     c.outputs.push(c.outputs[0].clone());
     assert!(!c.valid());
+}
+
+#[test]
+fn independent_cameras_require_distinct_names() {
+    let mut config = Config::default();
+    config.outputs[0].mode = "camera".into();
+    config.outputs.push(config.outputs[0].clone());
+    config.outputs[1].name = " main ".into();
+    assert!(!config.valid());
+    config.outputs[1].name = "Graphics".into();
+    assert!(config.valid());
 }
