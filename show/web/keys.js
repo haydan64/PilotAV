@@ -38,23 +38,23 @@ if (typeof module !== "undefined")
 
 // Trimming reveals the original source again when pulled back out. Beyond
 // source zero, shift lighting keys together to hold the initial value.
+function trimBounds(clips, j, edge) {
+  const clip = clips[j],
+    previous = clips[j - 1],
+    minLength = Math.min(0.01, clip.length);
+  return edge === "right"
+    ? { min: clip.start + minLength, max: clips[j + 1]?.start ?? Infinity }
+    : {
+        min: previous ? previous.start + previous.length : 0,
+        max: clip.start + clip.length - minLength,
+      };
+}
 function resizeClip(clips, j, edge, at) {
   const clip = clips[j],
     end = clip.start + clip.length;
-  const previous = clips[j - 1],
-    next = clips[j + 1];
-  const min = Math.min(0.01, clip.length);
-  if (edge === "right") {
-    const stop = Math.min(
-      next?.start ?? Infinity,
-      Math.max(at, clip.start + min),
-    );
-    return { ...clip, length: stop - clip.start };
-  }
-  const start = Math.min(
-    end - min,
-    Math.max(previous ? previous.start + previous.length : 0, at),
-  );
+  const { min, max } = trimBounds(clips, j, edge);
+  const start = Math.min(max, Math.max(min, at));
+  if (edge === "right") return { ...clip, length: start - clip.start };
   const offset = clip.offset + (start - clip.start);
   let keys = clip.keys;
   if (offset < 0)
@@ -104,7 +104,16 @@ function snapTimeline(
   timeline,
   raw,
   zoom,
-  { length = 0, destination, exclude, bypass = false, scene = false } = {},
+  {
+    length = 0,
+    destination,
+    exclude,
+    bypass = false,
+    scene = false,
+    marker = false,
+    min = 0,
+    max = Infinity,
+  } = {},
 ) {
   let start = raw,
     edge = null,
@@ -113,7 +122,7 @@ function snapTimeline(
   function consider(at, offset) {
     const candidate = at - offset,
       distance = Math.abs(raw - candidate);
-    if (candidate >= 0 && distance < limit) {
+    if (candidate >= min && candidate <= max && distance < limit) {
       start = candidate;
       edge = at;
       limit = distance;
@@ -131,15 +140,31 @@ function snapTimeline(
       }
     }
   }
+  function point(at) {
+    consider(at, 0);
+    if (length) consider(at, length);
+  }
+  // Markers are dragged against clips only. Never attract a moving marker to itself.
+  if (!marker) {
+    if (Number.isFinite(timeline.position)) point(timeline.position);
+    for (const cue of timeline.markers ?? []) point(cue.time);
+  }
   const local = timeline.tracks[destination];
   if (local) lane(local, true);
   for (const track of timeline.tracks) if (track !== local) lane(track, false);
   // OBS scenes run to the next scene. The final scene has no fixed end.
-  if (!scene)
-    for (const c of timeline.obs_track?.clips ?? []) {
-      consider(c.start, 0);
-      if (length) consider(c.start, length);
-    }
+  if (!scene) for (const c of timeline.obs_track?.clips ?? []) point(c.start);
   return { start, edge };
 }
-if (typeof module !== "undefined") module.exports.snapTimeline = snapTimeline;
+function snapTrim(timeline, track, j, edge, raw, zoom, bypass) {
+  const clips = timeline.tracks[track].clips;
+  const snap = snapTimeline(timeline, raw, zoom, {
+    destination: track,
+    exclude: clips[j],
+    bypass,
+    ...trimBounds(clips, j, edge),
+  });
+  return { clip: resizeClip(clips, j, edge, snap.start), guide: snap.edge };
+}
+if (typeof module !== "undefined")
+  Object.assign(module.exports, { snapTimeline, snapTrim });

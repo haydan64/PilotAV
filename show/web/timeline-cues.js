@@ -137,6 +137,7 @@ function installTimelineCues() {
       Math.round((marker.time + dx / zoom) * 1000) / 1000,
     );
     const { start, edge } = snapTimeline(d.timeline, raw, zoom, {
+      marker: true,
       bypass: e.ctrlKey,
     });
     d.flag.style.left = num("labels") + start * zoom + "px";

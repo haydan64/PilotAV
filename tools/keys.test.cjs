@@ -83,3 +83,47 @@ for (const edge of [1, 9, 14, 16, 20, 24, 31]) {
 assert.equal(snapTimeline(timeline, 31.1, 48, { scene: true }).edge, null);
 assert.equal(snapTimeline(timeline, 23.9, 48, { scene: true }).start, 24);
 assert.equal(snapTimeline(timeline, 0, 48, { length: 20.1 }).start, 0);
+
+const { snapTrim } = require("../show/web/keys.js");
+const show = {
+  tracks: [{ clips: [clip] }],
+  markers: [{ time: 5.125 }],
+  position: 7.375,
+};
+for (const point of [5.125, 7.375]) {
+  const raw = point + 0.08;
+  for (const offset of [0, 2]) {
+    const opts = { length: 2, exclude: clip };
+    assert.deepEqual(snapTimeline(show, raw - offset, 48, opts), {
+      start: point - offset,
+      edge: point,
+    });
+    assert.equal(
+      snapTimeline(show, raw - offset, 48, { ...opts, bypass: true }).edge,
+      null,
+    );
+  }
+  assert.equal(snapTimeline(show, raw, 48, { scene: true }).start, point);
+  assert.equal(snapTimeline(show, raw, 48, { marker: true }).edge, null);
+  for (const side of ["left", "right"]) {
+    const snapped = snapTrim(show, 0, 0, side, raw, 48, false);
+    const at = (c) => (side === "left" ? c.start : c.start + c.length);
+    assert.equal(snapped.guide, point);
+    assert.equal(at(snapped.clip), point);
+    const free = snapTrim(show, 0, 0, side, raw, 48, true);
+    assert.equal(free.guide, null);
+    assert.equal(at(free.clip), raw);
+  }
+}
+assert.equal(
+  snapTrim({ ...show, position: 4 }, 0, 0, "right", 4.03, 48, false).guide,
+  null,
+);
+assert.equal(
+  snapTrim({ ...show, position: 9 }, 0, 0, "left", 8.98, 48, false).guide,
+  null,
+);
+assert.equal(
+  snapTrim({ ...show, position: 5.19 }, 0, 0, "left", 5.18, 48, false).guide,
+  5.19,
+);

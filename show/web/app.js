@@ -2960,6 +2960,7 @@ function installLaneEditing() {
   const round = (x) => Math.round(x * 100) / 100;
   function finish() {
     gesture = null;
+    showSnapLine(null);
     renderTimeline(true);
   }
   function update(e) {
@@ -2968,8 +2969,24 @@ function installLaneEditing() {
     const { lane, edge, clips, j, clip, z, element, param, key, edit } = g;
     const dx = (e.clientX - g.x + roll.scrollLeft - g.scroll) / z;
     if (edge) {
-      const at = round(clip.start + (edge === "right" ? clip.length : 0) + dx);
-      const next = resizeClip(clips, j, edge, at);
+      if (edit.rev !== state.rev || edit.index !== index()) {
+        finish();
+        return tell("Timeline changed. Try again.", true);
+      }
+      const at =
+        Math.round(
+          (clip.start + (edge === "right" ? clip.length : 0) + dx) * 1000,
+        ) / 1000;
+      const { clip: next, guide } = snapTrim(
+        current(),
+        edit.track,
+        j,
+        edge,
+        at,
+        z,
+        e.ctrlKey,
+      );
+      showSnapLine(guide);
       element.style.left = num("labels") + next.start * z + "px";
       element.style.width = Math.max(2, next.length * z - 2) + "px";
       element.style.background = paint(next);
@@ -2980,7 +2997,8 @@ function installLaneEditing() {
           (next.start + next.length).toFixed(2) +
           " s · " +
           next.length.toFixed(2) +
-          " s",
+          " s" +
+          (guide !== null ? " · Snapped" : ""),
       );
     } else if (g.cut) {
       const time = round(g.time + dx),
@@ -3110,6 +3128,7 @@ function installLaneEditing() {
   roll.addEventListener("pointerup", (e) => {
     if (gesture?.id !== e.pointerId) return;
     update(e);
+    if (!gesture) return;
     const { edit, key, x, y, edge, clip, j, param } = gesture;
     finish();
     if (!edit.clip) return tell("Cut inside a clip", true);
