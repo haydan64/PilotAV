@@ -130,6 +130,15 @@ def run(protocol, port, multicast=False):
                 edit("editTrack", index=0, track=track, status=status, edit=dict(mode=mode, **kwargs))
 
             original = tracks()
+            edit("tracks", index=0, before=0, targets=["22","21"], obs=False)
+            assert [t["target"] for t in tracks()] == ["22","21","Group 1"]
+            assert "intensity" in request("state")["trackParams"][0][0]
+            track_edit("moveTo",2,to=0)
+            assert tracks()[0] == original[0]
+            track_edit("moveTo",0,to=3,status=400)
+            edit("undo")
+            edit("undo")
+            assert tracks() == original
             rev = request("state")["rev"]
             track_edit("moveUp", status=400)
             track_edit("delete", track=42, status=400)

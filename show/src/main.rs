@@ -199,6 +199,27 @@ async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
     // Serialize the large payloads outside the playback lock.
     drop(d);
     if let Some(show) = show {
+        // Resolve group and range targets once per revision, including empty tracks.
+        let params: Vec<Vec<_>> = show
+            .timelines
+            .iter()
+            .map(|timeline| {
+                timeline
+                    .tracks
+                    .iter()
+                    .map(|track| {
+                        show.patch
+                            .select(&track.target, &[])
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|id| show.base.get(&id))
+                            .flat_map(|values| values.keys())
+                            .collect::<std::collections::BTreeSet<_>>()
+                    })
+                    .collect()
+            })
+            .collect();
+        data["trackParams"] = json!(params);
         data["show"] = json!(show);
     }
     if include_frame {
@@ -225,6 +246,7 @@ enum TrackEdit {
     Clear,
     MoveUp,
     MoveDown,
+    MoveTo { to: usize },
     Retarget { target: String },
 }
 #[derive(Deserialize)]
@@ -287,6 +309,7 @@ enum Action {
     Tracks {
         index: usize,
         targets: Vec<String>,
+        before: Option<usize>,
         obs: bool,
     },
     Track {
@@ -522,6 +545,10 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 TrackEdit::Clear => tracks[i].clips.clear(),
                 TrackEdit::MoveUp if i > 0 => tracks.swap(i, i - 1),
                 TrackEdit::MoveDown if i + 1 < tracks.len() => tracks.swap(i, i + 1),
+                TrackEdit::MoveTo { to } if *to < tracks.len() => {
+                    let track = tracks.remove(i);
+                    tracks.insert(*to, track);
+                }
                 TrackEdit::Retarget { target } => {
                     if target.trim().is_empty()
                         || (!target.starts_with('@') && s.patch.select(target, &[])?.is_empty())
@@ -536,6 +563,7 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
         Tracks {
             index,
             targets,
+            before,
             obs,
         } => {
             let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
@@ -551,17 +579,23 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                     clips: vec![],
                 });
             }
+            let position = before.unwrap_or(t.tracks.len());
+            if position > t.tracks.len() {
+                return Err("Track position missing".into());
+            }
+            let mut additions = Vec::new();
             for target in targets {
                 if target.trim().is_empty()
                     || (!target.starts_with('@') && s.patch.select(target, &[])?.is_empty())
                 {
                     return Err("Choose a track target".into());
                 }
-                t.tracks.push(automation::Track {
+                additions.push(automation::Track {
                     target: target.clone(),
                     clips: vec![],
                 });
             }
+            t.tracks.splice(position..position, additions);
         }
         Track { index, target } => s
             .timelines
