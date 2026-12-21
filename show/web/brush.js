@@ -60,7 +60,7 @@ function brushClip(start, length, settings) {
     );
   } else {
     if (!brushLibrary.effect.includes(preset)) throw Error("Unknown effect");
-    const fx = { preset, param, frequency, phase, low, high, start: 0 };
+    const fx = { preset, param, frequency, phase, low, high, start: 0, spread, order: settings.order || "Forward" };
     if (automatic) {
       const channels = Object.keys(effectValues(fx, 0));
       if (members && channels.some((k) => !members.includes(k)))
@@ -75,13 +75,21 @@ function brushClip(start, length, settings) {
   return { start, length, offset: 0, keys };
 }
 // Rendering only. Playback evaluates the same continuous functions in Rust.
-function effectValues(f, time) {
+function effectValues(f, time, member = 0, count = 1) {
   const { phase, frequency, low, high, preset, param } = f;
   const dt = time - f.start;
   if (f.length != null && (dt < 0 || dt >= f.length)) return {};
   const wrap = (x) => x - Math.floor(x),
     wave = (x) => 0.5 - 0.5 * Math.cos(2 * Math.PI * x);
-  const cycle = dt * frequency + phase / 360,
+  const edge = Math.min(member, count - member - 1);
+  const pairs = Math.ceil(count / 2);
+  const fraction = {
+    Forward: member / count,
+    Reverse: (count - member - 1) / count,
+    "Center out": (pairs - 1 - edge) / pairs,
+    "Edges in": edge / pairs,
+  }[f.order || "Forward"];
+  const cycle = dt * frequency + (phase - (f.spread || 0) * fraction) / 360,
     u = wrap(cycle);
   let parts;
   switch (preset) {
@@ -159,6 +167,10 @@ function installBrushes() {
     info.textContent = "Drag across a lighting track";
   }
   function settings() {
+    const custom = preset.value.startsWith("library:");
+    for (const node of all(".effectSetting")) node.hidden = tool.value !== "effect" || custom;
+    for (const id of ["brushParam", "brushMin", "brushMax"])
+      $(id).parentElement.hidden = custom || tool.value === "transition";
     $("brushParam").disabled = automaticEffect(preset.value);
     $("brushSpread").value = preset.value === "Chase" ? 360 : 0;
     if (preset.value === "Strobe") $("brushHz").value = 1;
@@ -189,6 +201,7 @@ function installBrushes() {
         group.append(...names.map((name) => new Option(name, name)));
         preset.append(group);
       }
+      appendEffectLibrary(preset);
     } else {
       const names = transition ? ["Linear", "Smooth", "Remove"] : Object.keys(brushLibrary.key);
       preset.append(...names.map((name) => new Option(name, name)));
@@ -322,12 +335,25 @@ function installBrushes() {
       frequency: num("brushHz"),
       phase: num("brushPhase"),
       spread: tool.value === "effect" ? num("brushSpread") : 0,
+      order: val("brushOrder"),
     };
-    const clip = brushClip(start, length, settings);
+    const custom = preset.value.startsWith("library:");
+    const saved = custom && state.show.effect_presets?.[preset.value.slice(8)];
+    if (custom && !saved) throw Error("Reselect a saved effect");
+    const clip = saved
+      ? { start, length, offset: 0, keys: {}, effects: [{ linked: Number(preset.value.slice(8)), start: 0 }] }
+      : brushClip(start, length, settings);
+    if (saved) {
+      const supported = settings.members || (lane.dataset.param ? [lane.dataset.param] : trackParameters(s.track));
+      const missing = saved.layers.flatMap((fx) => Object.keys(effectValues(fx, 0)))
+        .filter((k) => !supported.includes(k));
+      if (missing.length) throw Error("Choose a track with " + [...new Set(missing)].join(", "));
+    }
     const width = length * num("zoom");
-    const fx = clip.effects?.[0];
+    const layers = saved ? saved.layers : clip.effects;
+    const fx = layers?.[0];
     const curves = fx
-      ? clip.effects.flatMap((effect) =>
+      ? layers.flatMap((effect) =>
           Object.keys(effectValues(effect, 0)).map((name) => [name, null, effect]),
         )
       : Object.entries(clip.keys);
@@ -363,20 +389,20 @@ function installBrushes() {
     preview.style.width = width + "px";
     lane.append(preview);
     info.textContent =
-      (fx ? fx.preset : Object.keys(clip.keys).join(" / ")) +
+      (saved ? saved.name : fx ? fx.preset : Object.keys(clip.keys).join(" / ")) +
       " · " +
       start.toFixed(2) +
       "–" +
       (start + length).toFixed(2) +
       " s" +
-      (settings.spread ? " · individual tracks" : "");
+      (layers?.some((fx) => fx.spread) ? " · group spread" : "");
     return {
       op: "brush",
       index: s.index,
       track: s.track,
       rev: s.rev,
       clip,
-      spread: settings.spread ? settings.spread / 360 / settings.frequency : 0,
+      spread: 0,
       reverse: val("brushOrder") === "Reverse",
     };
   }
@@ -431,11 +457,10 @@ function installBrushes() {
     preview.remove();
     if (!action || s.index !== index()) return;
     if (await send(action)) {
-      if (action.spread) expanded.clear();
       resetClip();
-      if (!action.spread && action.op === "brush" && !expanded.has(s.track))
+      if (action.op === "brush" && !expanded.has(s.track))
         expanded.set(s.track, new Map());
-      if (!action.spread && s.lane.dataset.group)
+      if (s.lane.dataset.group)
         expanded.get(s.track)?.set(s.lane.dataset.row, "open");
       renderTimeline(true);
       info.textContent = "Stroke applied · Undo to revert";

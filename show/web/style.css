@@ -1928,3 +1928,37 @@ nav button {
 .lane.sub[data-group] svg {
   stroke-width: 1.5;
 }
+
+#Effects .effectGrid {
+  grid-template-columns: clamp(180px, 22vw, 300px) minmax(0, 1fr);
+}
+#effectForm {
+  overflow: auto;
+  align-items: stretch;
+}
+#effectForm > * { flex-shrink: 0; }
+#effectStage {
+  width: 100%;
+  height: 138px;
+  background: #090e14;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+#effectLayers { display: grid; gap: 8px; }
+.effectLayer {
+  display: flex;
+  gap: 8px;
+  padding: 12px;
+  flex-wrap: wrap;
+  align-items: end;
+  background: #19232b;
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+}
+.effectLayer label { flex: 1 0 62px; min-width: 0; }
+.effectLayer label:first-child { flex-basis: 145px; }
+.effectLayer label:nth-child(2), .effectLayer label:last-of-type { flex-basis: 108px; }
+.effectLayer :is(input, select), #effectForm .groupFields input { width: 100%; }
+#effectGroup { max-width: 280px; }
+#effectNote { color: #abc6ce; font-size: 12px; }
+.fxEdit select { grid-column: span 2; }

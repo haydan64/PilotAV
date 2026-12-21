@@ -29,7 +29,47 @@ pub fn sample(keys: &[Key], t: f64) -> Option<f64> {
     Some(a.value + (b.value - a.value) * w)
 }
 #[derive(Clone, Serialize, Deserialize)]
+pub struct EffectPreset {
+    pub name: String,
+    pub layers: Vec<Effect>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub enum EffectOrder {
+    #[default]
+    Forward,
+    Reverse,
+    #[serde(rename = "Center out")]
+    CenterOut,
+    #[serde(rename = "Edges in")]
+    EdgesIn,
+}
+
+impl EffectOrder {
+    fn fraction(&self, i: usize, count: usize) -> f64 {
+        let edge = i.min(count - 1 - i);
+        let pairs = count.div_ceil(2);
+        match self {
+            Self::Forward => i as f64 / count as f64,
+            Self::Reverse => (count - 1 - i) as f64 / count as f64,
+            Self::CenterOut => (pairs - 1 - edge) as f64 / pairs as f64,
+            Self::EdgesIn => edge as f64 / pairs as f64,
+        }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Effect {
+    /// A linked instance keeps its clip window and source time. Its layers
+    /// always come from the current show, including after timeline undo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked: Option<u32>,
+    pub source_offset: f64,
+    #[serde(default)]
+    pub spread: f64,
+    #[serde(default)]
+    pub order: EffectOrder,
     pub preset: String,
     pub param: String,
     pub low: f64,
@@ -43,6 +83,14 @@ pub struct Effect {
     pub length: Option<f64>,
 }
 impl Effect {
+    fn advance_source(&mut self, seconds: f64) {
+        if self.linked.is_some() {
+            self.source_offset += seconds;
+        } else {
+            self.phase += seconds * self.frequency * 360.;
+        }
+    }
+
     pub fn channels(&self) -> Vec<&str> {
         match self.preset.as_str() {
             "Rainbow" | "Color sweep" | "Sunset" | "Aurora" => vec!["red", "green", "blue"],
@@ -57,12 +105,25 @@ impl Effect {
             _ => vec![],
         }
     }
-    fn evaluate(&self, local: f64, out: &mut Values) {
+    fn valid(&self) -> bool {
+        self.linked.is_none()
+            && !self.channels().is_empty()
+            && (0.01..=10.).contains(&self.frequency)
+            && (0.0..=100.).contains(&self.low)
+            && (self.low..=100.).contains(&self.high)
+            && (0.0..=360.).contains(&self.spread)
+            && self.phase.is_finite()
+            && self.length.is_none_or(|d| d > 0.)
+    }
+
+    fn evaluate(&self, local: f64, out: &mut Values, member: usize, count: usize) {
         let dt = local - self.start;
         if self.length.is_some_and(|length| dt < 0. || dt >= length) {
             return;
         }
-        let cycle = dt * self.frequency + self.phase / 360.;
+        // Stagger only the oscillator. All members share the same clip window.
+        let delay = self.spread * self.order.fraction(member, count);
+        let cycle = dt * self.frequency + (self.phase - delay) / 360.;
         let u = cycle.rem_euclid(1.);
         let wave = |x: f64| 0.5 - 0.5 * (std::f64::consts::TAU * x).cos();
         for (i, p) in self.channels().into_iter().enumerate() {
@@ -133,14 +194,32 @@ pub struct Clip {
     pub keys: Map<String, Vec<Key>>,
 }
 impl Clip {
-    fn values(&self, local: f64) -> Values {
+    fn values(
+        &self,
+        local: f64,
+        member: usize,
+        count: usize,
+        library: &Map<u32, EffectPreset>,
+    ) -> Values {
         let mut values = self
             .keys
             .iter()
             .filter_map(|(p, keys)| sample(keys, local).map(|v| (p.clone(), v)))
             .collect();
         for effect in &self.effects {
-            effect.evaluate(local, &mut values)
+            if let Some(id) = effect.linked {
+                let dt = local - effect.start;
+                if effect.length.is_some_and(|length| dt < 0. || dt >= length) {
+                    continue;
+                }
+                if let Some(preset) = library.get(&id) {
+                    for layer in &preset.layers {
+                        layer.evaluate(dt + effect.source_offset, &mut values, member, count);
+                    }
+                }
+            } else {
+                effect.evaluate(local, &mut values, member, count)
+            }
         }
         values
     }
@@ -227,7 +306,7 @@ impl Track {
             for mut e in c.effects {
                 if e.length.is_none() && (start != c.start || end > c.start + c.length) {
                     e.length = Some(c.length);
-                    e.phase += c.offset * e.frequency * 360.;
+                    e.advance_source(c.offset);
                     e.start = c.offset;
                 }
                 e.start += shift;
@@ -246,7 +325,7 @@ impl Track {
         }
         for mut e in brush.effects {
             e.start = from;
-            e.phase += brush.offset * e.frequency * 360.;
+            e.advance_source(brush.offset);
             if start != brush.start || end != brush.start + brush.length {
                 e.length = Some(brush.length);
             }
@@ -485,6 +564,8 @@ pub struct Call {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Show {
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub effect_presets: Map<u32, EffectPreset>,
     pub patch: Patch,
     pub base: Look,
     pub manual: Look,
@@ -499,6 +580,22 @@ pub type Owners = Map<u32, Map<String, String>>;
 impl Show {
     pub fn validate(&self) -> Result<()> {
         self.patch.validate()?;
+        for (&id, preset) in &self.effect_presets {
+            if id == 0
+                || preset.name.trim().is_empty()
+                || preset.name.chars().count() > 80
+                || !(1..=16).contains(&preset.layers.len())
+                || preset.layers.iter().any(|fx| {
+                    !fx.valid()
+                        || fx.start != 0.
+                        || fx.length.is_some()
+                        || fx.param.trim().is_empty()
+                        || fx.param.len() > 80
+                })
+            {
+                return Err("Check effect number, name, layers, rate and levels".into());
+            }
+        }
         magic::validate(&self.magic, &self.patch)?;
         for (id, f) in &self.patch.fixtures {
             if self
@@ -619,17 +716,30 @@ impl Show {
                         return Err("Negative transition time".into());
                     }
                     for e in &c.effects {
-                        let channels = e.channels();
-                        if channels.is_empty()
-                            || !(0.01..=10.).contains(&e.frequency)
-                            || !(0.0..=100.).contains(&e.low)
-                            || !(e.low..=100.).contains(&e.high)
-                            || e.length.is_some_and(|d| d <= 0.)
-                            || channels
-                                .iter()
-                                .any(|p| !ids.iter().any(|id| self.base[id].contains_key(*p)))
-                        {
-                            return Err("Check effect parameters and fixture support".into());
+                        let layers = if let Some(id) = e.linked {
+                            if e.length.is_some_and(|n| n <= 0.) || !e.source_offset.is_finite() {
+                                return Err("Invalid linked effect timing".into());
+                            }
+                            &self
+                                .effect_presets
+                                .get(&id)
+                                .ok_or("Linked effect missing or still in use")?
+                                .layers[..]
+                        } else {
+                            std::slice::from_ref(e)
+                        };
+                        for layer in layers {
+                            if !layer.valid()
+                                || layer
+                                    .channels()
+                                    .iter()
+                                    .any(|p| !ids.iter().any(|id| self.base[id].contains_key(*p)))
+                            {
+                                return Err(format!(
+                                    "Check effect parameters and support on {}",
+                                    track.target
+                                ));
+                            }
                         }
                     }
                     if nested != (c.keys.is_empty() && c.effects.is_empty()) {
@@ -710,30 +820,57 @@ impl Show {
                 }
                 continue;
             }
-            let mut values = c.values(local);
-            let weight = c.transition.weight(time - c.start, c.length);
-            let mut tails = Values::new();
-            let mut exiting = Values::new();
-            if c.transition.cross && time < c.start + c.transition.enter && i > 0 {
-                let prev = &tr.clips[i - 1];
-                if (prev.end() - c.start).abs() < 1e-6 {
-                    for (p, from) in prev.values(prev.offset + prev.length - 1e-9) {
-                        if let Some(to) = values.remove(&p) {
-                            tails.insert(p, (to - from) * weight + from);
-                        } else {
-                            exiting.insert(p, from);
+            let Ok(ids) = self.patch.select(&tr.target, &[]) else {
+                continue;
+            };
+            let sample = |member| {
+                let mut values = c.values(local, member, ids.len(), &self.effect_presets);
+                let weight = c.transition.weight(time - c.start, c.length);
+                let mut tails = Values::new();
+                let mut exiting = Values::new();
+                if c.transition.cross && time < c.start + c.transition.enter && i > 0 {
+                    let prev = &tr.clips[i - 1];
+                    if (prev.end() - c.start).abs() < 1e-6 {
+                        for (p, from) in prev.values(
+                            prev.offset + prev.length - 1e-9,
+                            member,
+                            ids.len(),
+                            &self.effect_presets,
+                        ) {
+                            if let Some(to) = values.remove(&p) {
+                                tails.insert(p, (to - from) * weight + from);
+                            } else {
+                                exiting.insert(p, from);
+                            }
                         }
                     }
                 }
-            }
-            for id in self.patch.select(&tr.target, &[]).unwrap_or_default() {
-                for (p, v) in &values {
+                (values, tails, exiting, weight)
+            };
+            let staggered = c
+                .effects
+                .iter()
+                .any(|fx| fx.linked.is_some() || fx.spread != 0.)
+                || (c.transition.cross
+                    && i > 0
+                    && tr.clips[i - 1]
+                        .effects
+                        .iter()
+                        .any(|fx| fx.linked.is_some() || fx.spread != 0.));
+            let mut frame = sample(0);
+            for (member, &id) in ids.iter().enumerate() {
+                if staggered && member != 0 {
+                    frame = sample(member);
+                }
+                let (values, tails, exiting, weight) = &frame;
+                let weight = *weight;
+                for (p, v) in values {
                     apply(id, p, *v, weight)
                 }
-                for (p, v) in &exiting {
+                for (p, v) in exiting {
                     apply(id, p, *v, 1. - weight)
                 }
-                for (p, v) in &tails {
+                for (p, v) in tails {
                     apply(id, p, *v, 1.)
                 }
             }
@@ -1039,6 +1176,10 @@ fn merged_brush_quarter_cycle() {
         ("Zoom counterfocus", &["zoom", "focus"]),
     ] {
         let fx = Effect {
+            linked: None,
+            source_offset: 0.,
+            spread: 0.,
+            order: EffectOrder::Forward,
             preset: preset.into(),
             param: expected.join("/"),
             low: 10.,
@@ -1050,7 +1191,7 @@ fn merged_brush_quarter_cycle() {
         };
         assert_eq!(fx.channels(), expected);
         let mut out = Values::new();
-        fx.evaluate(2.5, &mut out);
+        fx.evaluate(2.5, &mut out, 0, 1);
         let levels: &[f64] = match preset {
             "Sunset" => &[90., 40., 24.],
             "Aurora" => &[24., 90., 70.],
@@ -1061,7 +1202,7 @@ fn merged_brush_quarter_cycle() {
             assert!((out[*key] - level).abs() < 1e-8, "{preset} {key}");
         }
         out.clear();
-        fx.evaluate(5., &mut out);
+        fx.evaluate(5., &mut out, 0, 1);
         assert!(out.is_empty());
     }
 }

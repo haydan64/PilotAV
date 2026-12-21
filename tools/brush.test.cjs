@@ -66,3 +66,15 @@ test("merged effects follow supported channels and match engine levels", () => {
     ...settings, members: movement, preset: "White bloom",
   }), /needs red/);
 });
+
+test("group spread follows the requested order and preserves the clip window", () => {
+  for (const [order, peak] of [
+    ["Forward", [0]], ["Reverse", [4]], ["Center out", [2]], ["Edges in", [0, 4]],
+  ]) {
+    const clip = brushClip(0, 2, { ...settings, preset: "Sine", spread: 360, order });
+    const fx = { ...clip.effects[0], length: 2 };
+    const ids = [0, 1, 2, 3, 4];
+    assert.deepEqual(ids.filter((i) => effectValues(fx, 0.5, i, 5).intensity === 85), peak);
+    for (const i of ids) assert.deepEqual(effectValues(fx, 2, i, 5), {});
+  }
+});

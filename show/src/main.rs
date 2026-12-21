@@ -294,6 +294,11 @@ enum TrackEdit {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Action {
+    EffectLibrary {
+        id: u32,
+        preset: Option<EffectPreset>,
+        create: bool,
+    },
     MagicColor {
         index: usize,
         item: usize,
@@ -459,6 +464,16 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
         return Err("Selection changed".into());
     }
     match &r.action {
+        EffectLibrary { id, preset, create } => {
+            if s.effect_presets.contains_key(id) == *create {
+                return Err("Effect number changed or already in use".into());
+            }
+            if let Some(effect) = preset {
+                s.effect_presets.insert(*id, effect.clone());
+            } else {
+                s.effect_presets.remove(id);
+            }
+        }
         MagicColor { index, item } => {
             let Some(magic::Control::ColorPalette { levels, .. }) = s
                 .magic
@@ -693,36 +708,19 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             {
                 return Err("Choose a valid lighting brush range".into());
             }
-            let mut ids = s.patch.select(&tr.target, &[])?;
-            if *spread == 0. || ids.len() < 2 {
-                tr.paint(clip.clone());
-            } else {
-                // Staggered effects remain individually editable above the group lane.
-                let count = ids.len();
-                if count * clip.keys.values().map(Vec::len).sum::<usize>() > 32000 {
-                    return Err("Shorten the effect or reduce the fixture count".into());
-                }
-                if *reverse {
-                    ids.reverse()
-                }
-                let mut lanes = Vec::new();
-                for (i, id) in ids.into_iter().enumerate() {
-                    let mut part = clip.clone();
-                    part.offset = spread * ((count - i) % count) as f64 / count as f64;
-                    let target = id.to_string();
-                    if let Some(existing) =
-                        t.tracks[..*track].iter_mut().find(|tr| tr.target == target)
-                    {
-                        existing.paint(part);
+            let mut part = clip.clone();
+            // Older consoles send spread as seconds per cycle.
+            if *spread > 0. {
+                for fx in &mut part.effects {
+                    fx.spread = (spread * fx.frequency * 360.).min(360.);
+                    fx.order = if *reverse {
+                        EffectOrder::Reverse
                     } else {
-                        lanes.push(automation::Track {
-                            target,
-                            clips: vec![part],
-                        })
-                    }
+                        EffectOrder::Forward
+                    };
                 }
-                t.tracks.splice(*track..*track, lanes);
             }
+            tr.paint(part);
         }
         ObsTrack { index, track } => {
             let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
@@ -1121,6 +1119,23 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             let mut next = d.show.clone();
             selection = edit(&mut next, &r).map_err(bad)?;
             next.validate().map_err(bad)?;
+            if let EffectLibrary {
+                id, preset: None, ..
+            } = r.action
+            {
+                // Never let undo attach a deleted effect to a reused number.
+                let Desk { undo, redo, .. } = &mut *d;
+                for history in [undo, redo] {
+                    history.retain(|timelines| {
+                        !timelines
+                            .iter()
+                            .flat_map(|t| &t.tracks)
+                            .flat_map(|t| &t.clips)
+                            .flat_map(|c| &c.effects)
+                            .any(|e| e.linked == Some(id))
+                    });
+                }
+            }
             if let Group {
                 id,
                 previous: Some(old),
@@ -1461,6 +1476,15 @@ async fn main() {
                 (
                     [("content-type", "text/javascript")],
                     include_str!("../web/waveforms.js"),
+                )
+            }),
+        )
+        .route(
+            "/effects.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/effects.js"),
                 )
             }),
         )

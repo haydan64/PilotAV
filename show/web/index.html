@@ -6,6 +6,7 @@
     <title>PilotAV · Show Engine</title>
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/brush.js"></script>
+    <script defer src="/effects.js"></script>
     <script defer src="/keys.js"></script>
     <script defer src="/magic.js"></script>
     <script defer src="/groups.js"></script>
@@ -199,6 +200,43 @@
               </div>
               <div id="params"></div>
             </aside>
+          </div>
+        </section>
+        <section id="Effects" hidden>
+          <div class="bar">
+            <button class="primary" id="effectNew">+ New effect</button>
+            <button id="effectCopy">Duplicate</button>
+            <button id="effectDelete">Delete</button>
+            <span class="space"></span>
+            <button id="effectRevert">Revert</button>
+            <button id="effectSave" form="effectForm">Save effect</button>
+            <button class="primary" id="effectUse">Use on timeline</button>
+          </div>
+          <div class="groupGrid effectGrid">
+            <div class="groupPane">
+              <h2>Show effects</h2>
+              <div class="scroll" id="effectList"></div>
+              <small>Effects are stored with this show. Saving updates all linked clips.</small>
+            </div>
+            <form class="groupPane" id="effectForm">
+              <div class="groupFields">
+                <label>Effect #<input id="effectNumber" type="number" min="1" max="4294967295" required></label>
+                <label>Name<input id="effectName" required maxlength="80"></label>
+              </div>
+              <div class="row">
+                <label>Preview group<select id="effectGroup"></select></label>
+                <button type="button" id="effectPause">Pause</button>
+                <small>Simulation only · No output</small>
+              </div>
+              <canvas id="effectStage" height="138"></canvas>
+              <output id="effectNote" role="status"></output>
+              <div class="row">
+                <h2>Layers</h2>
+                <button id="effectAdd" type="button">+ Layer</button>
+                <small>Spread offsets each fixture in group order. 360° is one cycle.</small>
+              </div>
+              <div id="effectLayers"></div>
+            </form>
           </div>
         </section>
         <section id="Groups" hidden>
@@ -597,12 +635,14 @@
                   min="0"
                   max="360"
                   value="0"
-                  title="Stagger fixtures on individual tracks in target order"
+                  title="Stagger members within one group clip"
               /></label>
               <label class="effectSetting"
                 >Order<select id="brushOrder">
                   <option>Forward</option>
                   <option>Reverse</option>
+                  <option>Center out</option>
+                  <option>Edges in</option>
                 </select></label
               >
               <small id="brushInfo">Drag across a lighting track</small>

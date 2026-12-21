@@ -571,6 +571,10 @@ fn formula_and_transitions_follow_the_underlying_look() {
         start: 8.,
         length: 1000.,
         effects: vec![Effect {
+            linked: None,
+            source_offset: 0.,
+            spread: 0.,
+            order: EffectOrder::Forward,
             preset: "Sine".into(),
             param: "intensity".into(),
             low: 10.,
@@ -644,4 +648,62 @@ fn nested_scene_uses_parent_position_and_clip_offset() {
     assert_eq!((&*scene.scene, origin), ("Logo", 13.));
     assert!(s.scene_at(&s.timelines[0], 30.).is_none());
     assert_eq!(s.timelines[1].position, 17.);
+}
+
+#[test]
+fn library_edits_reach_all_clips_in_group_order() {
+    let mut s = rig();
+    s.patch.groups.insert(1, vec![24, 21, 22, 23]);
+    let fx = Effect {
+        preset: "Sine".into(),
+        param: "red".into(),
+        high: 100.,
+        frequency: 1.,
+        spread: 360.,
+        ..Default::default()
+    };
+    s.effect_presets.insert(
+        1,
+        EffectPreset {
+            name: "Ripple".into(),
+            layers: vec![fx],
+        },
+    );
+    let mut track = Track {
+        target: "Group 1".into(),
+        clips: vec![],
+    };
+    for start in [0., 5.] {
+        track.paint(Clip {
+            start,
+            length: 4.,
+            effects: vec![Effect {
+                linked: Some(1),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+    s.timelines.push(Timeline {
+        name: "main".into(),
+        playing: true,
+        tracks: vec![track],
+        ..Default::default()
+    });
+    s.validate().unwrap();
+    let mut s: Show = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    s.timelines[0].playing = true;
+    for high in [100., 32.] {
+        s.effect_presets.get_mut(&1).unwrap().layers[0].high = high;
+        for time in [0.5, 5.5] {
+            s.timelines[0].position = time;
+            let look = s.evaluate().0;
+            assert_eq!(look[&24]["red"], high);
+            assert_eq!(look[&22]["red"], 0.);
+        }
+    }
+    s.effect_presets.get_mut(&1).unwrap().layers[0].order = EffectOrder::CenterOut;
+    assert_eq!(s.evaluate().0[&21]["red"], 32.);
+    s.effect_presets.clear();
+    assert!(s.validate().is_err());
 }

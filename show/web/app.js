@@ -657,6 +657,7 @@ $("manage").onclick = () => {
   });
 };
 const groupEditor = createGroupEditor();
+const effectEditor = createEffectEditor();
 submit("group", async (g) => {
   const rev = state.rev;
   if (
@@ -829,7 +830,7 @@ function draw(changed, frameChanged = true) {
           "</button>",
       )
       .join("");
-    all("[data-group]").forEach(
+    all("#groups [data-group]").forEach(
       (b) =>
         (b.onclick = () => {
           selection = show.patch.groups[b.dataset.group].slice();
@@ -837,7 +838,8 @@ function draw(changed, frameChanged = true) {
         }),
     );
   }
-  if (view === "Groups") groupEditor.draw(changed);
+  if (view === "Effects") effectEditor.draw(changed);
+  else if (view === "Groups") groupEditor.draw(changed);
   else if (view === "Magic") magic.draw();
   else if (view === "Fixtures") {
     drawLabelEditor();
@@ -1298,17 +1300,32 @@ function loadClip(c, i, j) {
       " · " +
       esc(fx.param) +
       '</strong><button type="button" title="Remove effect">×</button>';
-    for (const key of ["frequency", "phase", "low", "high"]) {
+    if (fx.linked) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.style.gridColumn = "span 4";
+      button.textContent = "Edit linked effect";
+      button.onclick = () => effectEditor.open(fx.linked);
+      row.querySelector("strong").textContent = effectTitle(fx);
+      row.append(button);
+    } else {
+    for (const key of ["frequency", "phase", "low", "high", "spread"]) {
       const label = document.createElement("label");
       label.textContent = key === "frequency" ? "Hz" : key;
       const field = document.createElement("input");
       field.type = "number";
       field.step = "any";
-      field.value = fx[key];
+      field.value = fx[key] ?? 0;
       field.required = true;
       field.dataset.setting = key;
       label.append(field);
       row.append(label);
+    }
+    const order = document.createElement("select");
+    order.title = "Fixture order";
+    for (const name of effectOrders) order.add(new Option(name, name));
+    order.value = fx.order || "Forward";
+    row.append(order);
     }
     row.dataset.fx = i;
     row.querySelector("button").onclick = () => row.remove();
@@ -1357,6 +1374,7 @@ function draft() {
     transition: clipExtras.transition,
     effects: all(".fxEdit").map((row) => ({
       ...clipExtras.effects[+row.dataset.fx],
+      order: row.querySelector("select")?.value,
       ...Object.fromEntries(
         [...row.querySelectorAll("input")].map((f) => [
           f.dataset.setting,
@@ -2930,7 +2948,7 @@ function parameterLanes(i, tr, lane, l, z) {
     const group = members.length > 1;
     const mode = rows.get(name) ?? (
       child || (!group && tr.clips.some((c) =>
-        c.keys[name]?.length || c.effects?.some((f) =>
+        c.keys[name]?.length || clipLayers(c).some((f) =>
           (f.length == null || (f.start < c.offset + c.length && f.start + f.length > c.offset)) &&
           name in effectValues(f, f.start)
         )
@@ -2962,7 +2980,7 @@ function parameterLanes(i, tr, lane, l, z) {
 function graph(c, k, z, sharedColor = null) {
   const keys = c.keys[k];
   let overlay = "";
-  for (const f of c.effects || []) {
+  for (const f of clipLayers(c)) {
     if (!(k in effectValues(f, f.start))) continue;
     const start = f.length == null ? 0 : Math.max(0, f.start - c.offset);
     const end =
@@ -3659,7 +3677,7 @@ function clipDecorations(c, tr, z) {
   const name = tr.target.startsWith("@")
     ? tr.target.slice(1)
     : (c.effects || [])
-        .map((f) => f.preset + " · " + f.frequency + " Hz")
+        .map(effectTitle)
         .join(" + ");
   let text = name ? '<strong class="clipName">' + esc(name) + "</strong>" : "";
   for (const side of ["enter", "exit"]) {
