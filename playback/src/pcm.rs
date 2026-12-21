@@ -1,14 +1,16 @@
 //! Stereo playout clocked by the device. Keep a small reserve for bursty
 //! browser delivery. Slowly track clock drift without splicing whole packets.
 use std::collections::VecDeque;
+#[cfg(test)]
 const MS: usize = 48;
+#[cfg(test)]
 const TARGET: usize = 60 * MS;
-const LIMIT: usize = 140 * MS;
-const RAMP: usize = 3 * MS;
+
 type Frame = [i16; 2];
 #[derive(Default)]
 pub struct Queue {
     samples: VecDeque<Frame>,
+    ms: usize,
     phase: f64,
     fill: f64,
     ready: bool,
@@ -18,6 +20,15 @@ pub struct Queue {
     pub overruns: u64,
 }
 impl Queue {
+    pub fn new(rate: u32) -> Self {
+        let ms = (rate / 1000) as usize;
+        Self {
+            ms,
+            samples: VecDeque::with_capacity(160 * ms),
+            ..Default::default()
+        }
+    }
+
     pub fn push(&mut self, data: &[u8]) {
         self.samples.extend(data.chunks_exact(4).map(|v| {
             [
@@ -25,27 +36,27 @@ impl Queue {
                 i16::from_le_bytes([v[2], v[3]]),
             ]
         }));
-        if self.samples.len() > LIMIT {
+        if self.samples.len() > 140 * self.ms {
             self.overruns += 1;
-            self.samples.drain(..self.samples.len() - TARGET);
+            self.samples.drain(..self.samples.len() - 60 * self.ms);
             self.phase = 0.;
             self.fill = 0.;
-            self.fade = RAMP;
+            self.fade = 3 * self.ms;
         }
     }
     pub fn buffered_ms(&self) -> usize {
-        self.samples.len() / MS
+        self.samples.len() / self.ms
     }
     pub fn render(&mut self, out: &mut [u8]) {
-        if !self.ready && self.samples.len() >= TARGET {
+        if !self.ready && self.samples.len() >= 60 * self.ms {
             self.ready = true;
-            self.fade = RAMP;
+            self.fade = 3 * self.ms;
             self.phase = 0.;
             self.fill = 0.;
         }
         // Smooth across 20 ms arrivals. Correct at most 0.2% for sustained
         // differences in the browser and device clocks. Leave short jitter alone.
-        let error = self.samples.len() as f64 / MS as f64 - 55.;
+        let error = self.samples.len() as f64 / self.ms as f64 - 55.;
         if self.ready {
             self.fill += 0.01 * (error - self.fill);
         }
@@ -54,7 +65,7 @@ impl Queue {
             if self.ready && self.samples.len() < 2 {
                 self.ready = false;
                 self.underruns += 1;
-                self.fade = RAMP;
+                self.fade = 3 * self.ms;
                 self.samples.clear();
             }
             let mut next = [0; 2];
@@ -90,7 +101,7 @@ mod tests {
     #[test]
     fn bursty_delivery_and_drift() {
         for ppm in [-600, 0, 600] {
-            let mut q = Queue::default();
+            let mut q = Queue::new(48000);
             let mut at = 0i64;
             let mut block = [0; 1920];
             for i in 0..6000 {
@@ -111,7 +122,7 @@ mod tests {
     }
     #[test]
     fn normal_playout_stays_within_one_packet_of_target() {
-        let mut q = Queue::default();
+        let mut q = Queue::new(48000);
         let mut block = [0; 1920];
         for tick in 0..500 {
             if tick % 2 == 0 {
@@ -125,8 +136,24 @@ mod tests {
         assert_eq!((q.underruns, q.overruns), (0, 0));
     }
     #[test]
+    fn double_rate_retains_stereo_and_packet_timing() {
+        let mut q = Queue::new(96000);
+        let mut block = [0; 3840];
+        for tick in 0..100 {
+            if tick % 2 == 0 {
+                q.push(&[32, 11, 1, 90].repeat(1920));
+            }
+            q.render(&mut block);
+            if tick > 5 {
+                assert!((40..=50).contains(&q.buffered_ms()));
+                assert!(block.chunks_exact(4).all(|s| s == [32, 11, 1, 90]));
+            }
+        }
+        assert_eq!((q.underruns, q.overruns), (0, 0));
+    }
+    #[test]
     fn fades_to_silence_and_reprimes() {
-        let mut q = Queue::default();
+        let mut q = Queue::new(48000);
         let mut block = [0; 1920];
         q.push(&[0, 64, 0, 192].repeat(TARGET));
         for _ in 0..5 {

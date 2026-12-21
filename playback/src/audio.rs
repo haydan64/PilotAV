@@ -16,6 +16,9 @@ pub fn devices() -> Vec<Value> {
 }
 #[derive(Default)]
 struct Stats {
+    rate: u32,
+    mix_rate: u32,
+    starved: u64,
     buffer_ms: usize,
     received_ms: u64,
     written_ms: u64,
@@ -55,13 +58,16 @@ impl Sink {
     }
     pub fn telemetry(&self) -> Value {
         let s = self.stats.lock().unwrap();
-        json!({"elapsed_ms":s.elapsed_ms,"received_ms":s.received_ms,"written_ms":s.written_ms,"buffer_ms":s.buffer_ms,"underruns":s.underruns,"overruns":s.overruns,"rejected":s.full})
+        json!({"sample_rate":s.rate,"mix_rate":s.mix_rate,"device_starvations":s.starved,"elapsed_ms":s.elapsed_ms,"received_ms":s.received_ms,"written_ms":s.written_ms,"buffer_ms":s.buffer_ms,"underruns":s.underruns,"overruns":s.overruns,"rejected":s.full})
     }
     pub fn error(&self) -> Option<String> {
         self.error.lock().unwrap().clone()
     }
+    pub fn rate(&self) -> u32 {
+        self.stats.lock().unwrap().rate
+    }
     pub fn push(&self, b: Bytes) -> StatusCode {
-        if b.len() != 3840 {
+        if b.len() != self.rate() as usize / 50 * 4 || b.is_empty() {
             return StatusCode::BAD_REQUEST;
         }
         match &self.tx {
@@ -81,13 +87,19 @@ impl Sink {
 fn output(o: Output, rx: mpsc::Receiver<Bytes>, stats: Arc<Mutex<Stats>>) -> Result<()> {
     if o.audio_route() == "mic" {
         let dll = env::current_exe()?.with_file_name("pilotav_camera.dll");
+        stats.lock().unwrap().rate = 48000;
         let mut mic = pilotav_camera::Publisher::microphone(&dll, &o.name)?;
         for b in rx {
             mic.send(&b)?;
         }
     } else {
         let mut device = pilotav_camera::sound::Speakers::open(o.audio_route())?;
-        let mut q = pcm::Queue::default();
+        let mut q = pcm::Queue::new(device.rate);
+        {
+            let mut s = stats.lock().unwrap();
+            s.rate = device.rate;
+            s.mix_rate = device.mix_rate;
+        }
         let start = Instant::now();
         let mut received = 0;
         while device.write(|block| {
@@ -110,7 +122,9 @@ fn output(o: Output, rx: mpsc::Receiver<Bytes>, stats: Arc<Mutex<Stats>>) -> Res
             s.underruns = q.underruns;
             s.overruns = q.overruns;
             true
-        })? {}
+        })? {
+            stats.lock().unwrap().starved = device.starved;
+        }
     }
     Ok(())
 }

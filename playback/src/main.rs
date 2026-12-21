@@ -246,8 +246,8 @@ async fn pcm(
     // Audio stays on its own persistent loopback socket under the random
     // renderer path. Bound messages before allocating an entire payload.
     upgrade
-        .max_frame_size(3840)
-        .max_message_size(3840)
+        .max_frame_size(7680)
+        .max_message_size(7680)
         .on_upgrade(move |mut socket| async move {
             while let Some(Ok(msg)) = socket.recv().await {
                 match msg {
@@ -278,7 +278,7 @@ async fn clock(
     axum::extract::Query(q): axum::extract::Query<Channel>,
     Json(report): Json<Value>,
 ) -> Json<Value> {
-    let status = p.manager.lock().unwrap().report(q.channel, report);
+    let (status, rate) = p.manager.lock().unwrap().report(q.channel, report);
     let lock = p.clock.lock().unwrap();
     let Some((at, v)) = &*lock else {
         return Json(
@@ -301,7 +301,7 @@ async fn clock(
         });
     }
     Json(
-        json!({"clock":clock,"channel":out,"native_audio":cfg!(windows),"active":active,"age":at.elapsed().as_secs_f64(),"grace":v["config"]["grace"].as_f64().unwrap_or(3.),"sink":status}),
+        json!({"clock":clock,"channel":out,"audio_rate":rate,"native_audio":cfg!(windows),"active":active,"age":at.elapsed().as_secs_f64(),"grace":v["config"]["grace"].as_f64().unwrap_or(3.),"sink":status}),
     )
 }
 fn range(header: Option<&str>, size: u64) -> Option<(u64, u64)> {

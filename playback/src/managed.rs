@@ -208,14 +208,14 @@ impl Manager {
             })
             .collect()
     }
-    pub fn report(&mut self, i: usize, report: Value) -> String {
+    pub fn report(&mut self, i: usize, report: Value) -> (String, u32) {
         if let Some(ch) = self.channels.get_mut(i) {
             if report.is_object() && report.to_string().len() < 1400 {
                 ch.report = Some((Instant::now(), report))
             }
-            return ch.sink.status();
+            return (ch.sink.status(), ch.audio.rate());
         }
-        String::new()
+        (String::new(), 0)
     }
     pub fn audio(&self, i: usize, bytes: Bytes) -> StatusCode {
         self.channels

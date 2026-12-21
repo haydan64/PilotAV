@@ -5,6 +5,7 @@ const path = require("node:path");
 const {setTimeout: sleep} = require("node:timers/promises");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const rate = process.argv.includes("--96k") ? 96000 : 48000;
 const wav = Buffer.alloc(44 + 48000 * 4 * 8);
 wav.write("RIFF");
 wav.writeUInt32LE(wav.length - 8, 4);
@@ -59,7 +60,7 @@ for (let i=44;i<wav.length;i+=4) {
         req.on("data", b => body += b);
         req.on("end", () => report = JSON.parse(body));
         return res.end(JSON.stringify({
-        active:true, native_audio:true, age:0, grace:3, sink:"camera",
+        active:true, native_audio:true, audio_rate:rate, age:0, grace:3, sink:"camera",
         channel:{mode:"camera",width:1920,height:1080,fps:30,audio:"device:3:Loopback",volume:50},
         clock:{playing,position:(Date.now()-start)/1000,clips:[
           {from:0,until:8,start:0,ready:true,clip:{hash:"test",audio_only:true,
@@ -96,15 +97,16 @@ for (let i=44;i<wav.length;i+=4) {
     console.log("Frames",frames,"Packets",packets.length,"Report",report);
     assert.ok(during >= 7, "Audio stalled with the main thread: " + during);
     assert.equal(report.audioDrops, 0);
+    assert.equal(report.rate, 1, "Audible clips should stay at normal speed");
     console.log("Audio packets during 240 ms main-thread stall", during);
     assert.ok(packets.length > 15, "Expected ongoing PCM delivery");
-    assert.ok(packets.every(p=>p.length===3840));
+    assert.ok(packets.every(p=>p.length===rate/50*4));
     assert.ok(packets.some(p=>Math.abs(p.readInt16LE(0)-4000)<3 &&
       Math.abs(p.readInt16LE(2)+2000)<3),"Stereo samples should include clip and output gain");
     playing = false;
     await sleep(600);
     assert.ok(packets.at(-1).every(v=>v===0),"Pause should silence the microphone");
-    console.log("48 kHz stereo mix, volume and pause passed");
+    console.log(rate, "Hz stereo mix, volume and pause passed");
   } finally {
     if (browser && browser.exitCode === null) {
       browser.kill();

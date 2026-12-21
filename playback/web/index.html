@@ -67,12 +67,12 @@
     };
   }
   async function setupAudio() {
-    const mix = mixer = { context: new AudioContext({sampleRate: 48000}) };
+    const mix = mixer = { context: new AudioContext({sampleRate: data.audio_rate || 48000}) };
     const code = `
       class Stereo extends AudioWorkletProcessor {
         constructor() {
           super();
-          this.packet = new Int16Array(1920);
+          this.packet = new Int16Array(sampleRate / 50 * 2);
           this.n = 0;
         }
         process(inputs, outputs) {
@@ -81,9 +81,9 @@
           for (let i = 0; i < left.length; i++) {
             this.packet[this.n++] = Math.round(Math.max(-1, Math.min(1, left[i])) * 32767);
             this.packet[this.n++] = Math.round(Math.max(-1, Math.min(1, right[i])) * 32767);
-            if (this.n === 1920) {
+            if (this.n === this.packet.length) {
               this.port.postMessage(this.packet.buffer, [this.packet.buffer]);
-              this.packet = new Int16Array(1920);
+              this.packet = new Int16Array(sampleRate / 50 * 2);
               this.n = 0;
             }
           }
@@ -194,7 +194,7 @@
     const display = ["fullscreen","window"].includes(data.channel.mode),
       route = data.channel.audio || (display ? "default" : "off"),
       native = data.native_audio && route !== "off" && (route !== "default" || !display);
-    if (native && !mixer) setupAudio().catch(() => (audioError = "Audio mixer unavailable"));
+    if (native && data.audio_rate !== 0 && !mixer) setupAudio().catch(() => (audioError = "Audio mixer unavailable"));
     const active = new Set();
     ctx.fillStyle = "black";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -261,8 +261,10 @@
           .finally(() => (v.pending = false));
       }
       if (v.blocked) error = "Browser blocked playback";
-      // Repeated rate changes restart time stretching on some decoders.
-      if (play && !v.paused && !v.seeking && now >= (v.nextRate || 0)) {
+      // Never time-stretch audible clips to chase frame presentation jitter.
+      // Explicit seeks and large transport changes are handled above.
+      if (!v.muted && v.playbackRate !== 1) v.playbackRate = 1;
+      if (v.muted && play && !v.paused && !v.seeking && now >= (v.nextRate || 0)) {
         const rate = Math.abs(diff) < 0.035 ? 1 :
           1 + Math.max(-0.04, Math.min(0.04, diff * 0.4));
         if (rate === 1 || Math.abs(rate - v.playbackRate) > 0.003)
@@ -273,6 +275,7 @@
       report.active++;
       report.target = target;
       report.cursor = v.currentTime;
+      report.rate = v.playbackRate;
       report.frame = v.presented;
       if (!a.audio_only && v.videoWidth && v.readyState >= 2) {
         const scale = Math.min(
