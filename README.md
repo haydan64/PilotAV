@@ -14,7 +14,7 @@ Open [the console](http://127.0.0.1:8731). Choose operator and enter the random 
 
 ## Locate a fixture
 
-In **Fixtures**, click **Locate** to hold a light at full until you click **End Locate** in its row or the header. Choosing another light transfers Locate. Closing the browser leaves Locate active. Disarming, changing the patch, opening a show or restarting clears it. Sandbox previews stay disarmed and clear on arming. Releasing returns to the current playback or manual levels. Locate leaves pan and tilt alone and stays out of recordings.
+In **Fixtures**, click **Locate** to flash a light repeatedly (half a second at full, half a second off) until you click **End Locate** in its row or the header. Choosing another light transfers Locate. Closing the browser leaves Locate active. Disarming, changing the patch, opening a show or restarting clears it. Sandbox previews stay disarmed and clear on arming. Releasing returns to the current playback or manual levels. Locate leaves pan and tilt alone and stays out of recordings.
 
 The [MAC 250 Krypton](https://www.martin.com/en/site_elements/user-manual-a6cd7ac8-4b7e-4f8e-b6ab-928fb1ad772b#page=32) uses shutter byte 32. The built-in Mover assumes a dedicated shutter open at 255. For custom shutter profiles enter the steady-open DMX byte from the fixture manual when prompted. The tab remembers it for that show, model and profile. Shift-click **Locate** to change it.
 

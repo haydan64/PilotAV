@@ -798,8 +798,8 @@ function draw(changed, frameChanged = true) {
               (state.locating === n
                 ? "Release to current levels"
                 : armed
-                  ? "Hold this light at full until released"
-                  : "Hold preview in sandbox") +
+                  ? "Flash once per second until released"
+                  : "Preview repeating flash in sandbox") +
               (state.locateProfiles[n].shutter &&
               state.locateProfiles[n].open == null
                 ? " · Shift-click to set shutter"

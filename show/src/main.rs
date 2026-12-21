@@ -35,6 +35,7 @@ fn token() -> String {
 }
 const PERIOD: Duration = Duration::from_millis(25);
 struct ActiveLocate {
+    started: Instant,
     id: u32,
     levels: Values,
 }
@@ -80,6 +81,18 @@ impl Desk {
         self.timing.longest_ms = self.timing.longest_ms.max(self.timing.interval_ms);
         if dt >= PERIOD * 2 {
             self.timing.late += 1;
+        }
+        // Pulse only intensity. Keep mechanical shutters open throughout Locate.
+        if let Some(locate) = &mut self.locate {
+            let bright = locate.started.elapsed().as_millis() % 1000 < 500;
+            let intensity = locate
+                .levels
+                .get_mut("intensity")
+                .expect("Locate intensity");
+            if (*intensity > 0.) != bright {
+                *intensity = if bright { 100. } else { 0. };
+                self.cache = None;
+            }
         }
         if self.show.advancing() {
             self.show.tick_with_media(
@@ -837,7 +850,11 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                     _ => {}
                 }
             }
-            d.locate = Some(ActiveLocate { id: *id, levels });
+            d.locate = Some(ActiveLocate {
+                started: Instant::now(),
+                id: *id,
+                levels,
+            });
         }
         Arm { enable } => {
             if *enable

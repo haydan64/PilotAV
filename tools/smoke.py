@@ -72,9 +72,16 @@ def run(protocol, port, multicast=False):
                 assert flash["locating"]==21 and flash["dmx"]["1"][:6]==[255]*3+[191]*3
                 assert flash["show"]==before["show"] and not flash["armed"]
                 edit("command", line="21 At 30")
-                time.sleep(.85)
-                held=request("state")
-                assert held["locating"]==21 and held["values"]["21"]["intensity"]==100
+                # Observe two complete pulses while playback is stopped.
+                for expected in [0, 255, 0, 255]:
+                    deadline=time.monotonic()+1.2
+                    while True:
+                        held=request("state")
+                        assert held["locating"]==21 and held["dmx"]["1"][3:6]==[191]*3
+                        if held["dmx"]["1"][:3]==[expected]*3:
+                            break
+                        assert time.monotonic()<deadline, "Locate stopped flashing"
+                        time.sleep(.05)
                 edit("locate", enable=True, id=22)
                 edit("locate", enable=False, id=21)
                 assert request("state")["locating"]==22
