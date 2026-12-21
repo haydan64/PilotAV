@@ -42,6 +42,32 @@ fn locate_opens_shutter_without_lamp_commands() {
     assert!(f.locate().is_none());
 }
 #[test]
+fn betopper_locate_matches_manual_full_even_with_cached_raw_byte() {
+    let mut s = Show::default();
+    s.patch.add(42,1,Fixture {
+        model:"Betopper 5ch moving".into(),
+        profile:"pan,pan.fine,tilt,tilt.fine,positionspeed,intensity,shutter,colorwheel,gobowheel,beamfx,reserved,control".into(),
+        label:"Test mover".into(), universe:7, address:1,
+    }).unwrap();
+    let f = &s.patch.fixtures[&42];
+    let mut v = f.home().unwrap();
+    let profile = f.locate().unwrap();
+    assert_eq!(profile.open, Some(255));
+    assert_eq!(
+        profile.levels(None).unwrap(),
+        profile.levels(Some(100)).unwrap()
+    );
+    v.extend(profile.levels(Some(100)).unwrap());
+    s.base.insert(42, v);
+    let frame = s.patch.render(&s.base);
+    assert_eq!(
+        &frame[&7][..12],
+        &[128, 0, 128, 0, 0, 255, 255, 0, 0, 0, 0, 0]
+    );
+    s.base.get_mut(&42).unwrap().insert("intensity".into(), 0.);
+    assert_eq!(&s.patch.render(&s.base)[&7][5..7], &[0, 255]);
+}
+#[test]
 fn full_snapshots() {
     let mut s = rig();
     let ids = s.command("21 Thru 28 - 22 At 75", &[], "A").unwrap();

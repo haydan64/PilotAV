@@ -735,15 +735,21 @@ function locateFixture(id, configure) {
     let stored = sessionStorage.getItem(key);
     if (configure || stored == null) {
       const input = prompt(
-        "Shutter open for " +
+        "What shutter setting holds this light open without strobing?\n" +
           (f.model || f.profile) +
-          " (DMX 0–255). Use the steady-open value in the fixture manual. Shared for this profile in this tab. Shift-click Locate to change.",
+          "\nEnter the working percentage with a % sign (e.g. 100%), or a raw DMX value (0–255). A plain 100 means 39.2%.\nShift-click Locate to change this profile in this tab.",
         stored ?? "",
       );
       if (input === null) return;
-      if (!/^\d{1,3}$/.test(input.trim()) || Number(input) > 255)
-        return tell("Enter a shutter DMX byte from 0 to 255", true);
-      stored = input.trim();
+      const value = input.trim();
+      if (/^\d{1,3}(?:\.\d+)?%$/.test(value) && parseFloat(value) <= 100)
+        stored = String(Math.round((parseFloat(value) * 255) / 100));
+      else if (/^\d{1,3}$/.test(value) && Number(value) <= 255) stored = value;
+      else
+        return tell(
+          "Use a percentage from 0% to 100% or a DMX value from 0 to 255",
+          true,
+        );
       sessionStorage.setItem(key, stored);
     }
     open = Number(stored);

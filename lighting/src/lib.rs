@@ -79,6 +79,12 @@ impl Fixture {
         let open = match (self.model.as_str(), self.profile.as_str()) {
             // Martin MAC 250 Krypton manual p.32: open 20–49. 255 is lamp off!
             ("Mac 250 Krypton 16B", _) => Some(32),
+            // Ion Xe's Betopper profile uses the same full-open shutter as
+            // the operator's working 100% setting. Match its exact slot map.
+            (
+                "Betopper 5ch moving",
+                "pan,pan.fine,tilt,tilt.fine,positionspeed,intensity,shutter,colorwheel,gobowheel,beamfx,reserved,control",
+            ) => Some(255),
             (_, "Mover") => Some(255),
             _ => None,
         };
