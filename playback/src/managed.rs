@@ -190,6 +190,7 @@ impl Manager {
                     .map(|(_, v)| v.clone())
                     .unwrap_or_else(|| json!({"running":false}));
                 v["name"] = json!(output.name);
+                v["audio"] = ch.audio.telemetry();
                 let status = ch.sink.status();
                 if !ch.error.is_empty() {
                     v["error"] = json!(ch.error)

@@ -69,6 +69,7 @@ thiserror | 2.0.21 | MIT OR Apache-2.0
 thiserror-impl | 2.0.21 | MIT OR Apache-2.0
 tokio | 1.55.0 | MIT
 tokio-macros | 2.7.2 | MIT
+tokio-tungstenite | 0.29.0 | MIT
 tokio-util | 0.7.20 | MIT
 tower | 0.5.3 | MIT
 tower-layer | 0.3.3 | MIT
@@ -77,6 +78,7 @@ tracing | 0.1.45 | MIT
 tracing-core | 0.1.37 | MIT
 try-lock | 0.2.5 | MIT
 tungstenite | 0.28.0 | MIT OR Apache-2.0
+tungstenite | 0.29.0 | MIT OR Apache-2.0
 typenum | 1.20.1 | MIT OR Apache-2.0
 unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0
 utf-8 | 0.7.6 | MIT OR Apache-2.0

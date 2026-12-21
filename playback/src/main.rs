@@ -3,6 +3,8 @@ mod cli;
 mod managed;
 mod output;
 mod pair;
+#[cfg(any(windows, test))]
+mod pcm;
 use axum::{
     Json, Router,
     body::Body,
@@ -238,9 +240,31 @@ struct Channel {
 async fn pcm(
     State(p): State<Shared>,
     axum::extract::Query(q): axum::extract::Query<Channel>,
-    bytes: Bytes,
-) -> StatusCode {
-    p.manager.lock().unwrap().audio(q.channel, bytes)
+    upgrade: axum::extract::WebSocketUpgrade,
+) -> Response {
+    use axum::extract::ws::Message;
+    // Audio stays on its own persistent loopback socket under the random
+    // renderer path. Bound messages before allocating an entire payload.
+    upgrade
+        .max_frame_size(3840)
+        .max_message_size(3840)
+        .on_upgrade(move |mut socket| async move {
+            while let Some(Ok(msg)) = socket.recv().await {
+                match msg {
+                    Message::Binary(b) => {
+                        let status = p.manager.lock().unwrap().audio(q.channel, b);
+                        if !matches!(
+                            status,
+                            StatusCode::NO_CONTENT | StatusCode::TOO_MANY_REQUESTS
+                        ) {
+                            break;
+                        }
+                    }
+                    Message::Ping(_) | Message::Pong(_) => (),
+                    _ => break,
+                }
+            }
+        })
 }
 async fn frame(
     State(p): State<Shared>,
@@ -499,10 +523,7 @@ async fn run() -> Result<()> {
             &path,
             Router::new()
                 .route("/clock", post(clock))
-                .route(
-                    "/pcm",
-                    post(pcm).layer(axum::extract::DefaultBodyLimit::max(3840)),
-                )
+                .route("/pcm", get(pcm))
                 .route("/file/{hash}", get(file))
                 .route(
                     "/frame",
