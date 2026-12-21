@@ -9,6 +9,11 @@ function groupDisplayName(show, id) {
     ""
   );
 }
+function groupTrackLabel(target) {
+  const match = /^group\s+(\d+)$/i.exec(target.trim());
+  const name = match && groupDisplayName(state.show, Number(match[1]));
+  return name ? target + " · " + name : target;
+}
 function createGroupEditor() {
   let draft,
     showName,
@@ -39,10 +44,16 @@ function createGroupEditor() {
     message.textContent = "";
     render();
   }
+  function occupied() {
+    return (
+      number.valueAsNumber !== draft.id &&
+      !!patch().groups[number.valueAsNumber]
+    );
+  }
   function conflict() {
-    return draft.id == null
-      ? !!patch().groups[number.valueAsNumber]
-      : draft.base !== signature(draft.id);
+    return (
+      occupied() || (draft.id != null && draft.base !== signature(draft.id))
+    );
   }
   function controls() {
     const edit = operator() && !saving;
@@ -51,7 +62,7 @@ function createGroupEditor() {
       !number.validity.valid ||
       conflict() ||
       draft.members.some((id) => !patch().fixtures[id]);
-    number.disabled = !edit || draft.id != null;
+    number.disabled = !edit;
     name.disabled = !edit;
     $("groupSave").disabled =
       !edit ||
@@ -71,7 +82,7 @@ function createGroupEditor() {
       : "Add selection";
     message.className = invalid ? "err" : "";
     message.textContent = conflict()
-      ? draft.id == null
+      ? occupied()
         ? "Group number already in use"
         : "Group changed elsewhere. Revert to reload."
       : invalid
@@ -79,7 +90,13 @@ function createGroupEditor() {
         : saving
           ? "Saving…"
           : changed()
-            ? "Unsaved changes"
+            ? draft.id != null && draft.id !== number.valueAsNumber
+              ? "Renumber G" +
+                draft.id +
+                " → G" +
+                number.value +
+                " and update links"
+              : "Unsaved changes"
             : draft.id == null
               ? "Choose fixtures to create a group"
               : "";
@@ -278,13 +295,18 @@ function createGroupEditor() {
       op: "group",
       id,
       create,
+      previous: create ? undefined : draft.id,
       name: name.value.trim(),
       members: draft.members.join(" + "),
       rev,
     });
     saving = false;
     if (ok && patch().groups[id]) {
+      $("groupFilter").value = "";
       load(id);
+      $("groupList")
+        .querySelector('[data-gid="' + id + '"]')
+        ?.scrollIntoView({ block: "nearest" });
       message.textContent = "Group " + id + " saved";
     } else {
       render();

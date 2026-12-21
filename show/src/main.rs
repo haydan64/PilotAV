@@ -314,6 +314,7 @@ enum Action {
         members: String,
         name: Option<String>,
         create: Option<bool>,
+        previous: Option<u32>,
     },
     Map {
         logical: u16,
@@ -479,12 +480,16 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             members,
             name,
             create,
+            previous,
         } => {
             if *id == 0 {
                 return Err("Group numbers start at 1".into());
             }
+            if previous.is_some() && *create != Some(false) {
+                return Err("Only existing groups can be renumbered".into());
+            }
             if let Some(new) = create
-                && *new == s.patch.groups.contains_key(id)
+                && *new == s.patch.groups.contains_key(previous.as_ref().unwrap_or(id))
             {
                 return Err(if *new {
                     "Group number already in use"
@@ -493,7 +498,13 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 }
                 .into());
             }
-            s.patch.groups.insert(*id, s.patch.select(members, ids)?);
+            let ordered = s.patch.select(members, ids)?;
+            if let Some(old) = previous
+                && old != id
+            {
+                s.renumber_group(*old, *id)?;
+            }
+            s.patch.groups.insert(*id, ordered);
             if let Some(name) = name {
                 if name.trim().is_empty() {
                     s.patch.group_names.remove(id);
@@ -1003,6 +1014,19 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             let mut next = d.show.clone();
             selection = edit(&mut next, &r).map_err(bad)?;
             next.validate().map_err(bad)?;
+            if let Group {
+                id,
+                previous: Some(old),
+                ..
+            } = r.action
+                && old != id
+            {
+                // Timeline undo/redo must not restore a stale or reused group number.
+                let Desk { undo, redo, .. } = &mut *d;
+                for history in undo.iter_mut().chain(redo) {
+                    patch_edit::retarget_group(history, old, id);
+                }
+            }
             if matches!(
                 r.action,
                 Track { .. }

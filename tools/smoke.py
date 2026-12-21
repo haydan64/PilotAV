@@ -115,7 +115,8 @@ def run(protocol, port, multicast=False):
             edit("editPatch", selection=[40, 41], edit=dict(mode="remove"))
             tile = dict(kind="fixture", id=21, label="", x=-12034.5, y=21000, w=80, h=48, color="#123abc")
             layout = dict(name="Rig", items=[tile, dict(tile, kind="colorPalette", id=1,
-                                                       levels={"21": dict(red=12.5, blue=100)})])
+                                                       levels={"21": dict(red=12.5, blue=100)}),
+                dict(tile,kind="group",id=2),dict(tile,kind="groupFader",id=2)])
             edit("magic", layout=layout)
             edit("magic", layout=layout, status=400)
             edit("magic", index=0, layout=dict(name="Rig", items=[dict(tile, id=999)]), status=400)
@@ -165,6 +166,18 @@ def run(protocol, port, multicast=False):
             assert [t["target"] for t in request("state")["show"]["timelines"][0]["tracks"]] == ["23","21","22"]
             edit("undo")
             assert not request("state")["show"]["timelines"][0]["tracks"]
+            edit("tracks", index=0, targets=["Group 2","GROUP 02+21 - group 1+Group 2"],obs=False)
+            edit("undo")
+            edit("group",id=1,previous=2,create=False,members="24 + 21 + 22",status=400)
+            assert request("state")["show"]["patch"]["groups"]["2"]==[24,21,22]
+            edit("group",id=40,previous=2,create=False,members="24 + 21 + 22")
+            edit("redo")
+            renamed=request("state")["show"]
+            assert [t["target"] for t in renamed["timelines"][0]["tracks"]]==["Group 40","GROUP 40+21 - group 1+Group 40"]
+            assert [item["id"] for item in renamed["magic"][0]["items"]]==[21,1,40,40]
+            assert renamed["patch"]["group_names"]=={"40":"Stage front"}
+            edit("group",id=2,previous=40,create=False,members="Group 40")
+            edit("undo")
             edit("track", index=0, target="Group 1")
             edit("clip", index=0, track=0, clip=dict(start=0, length=10, offset=0, keys={
                 "intensity": [dict(time=0, value=20, curve="Linear"), dict(time=10, value=100, curve="Hold")]}))

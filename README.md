@@ -44,7 +44,9 @@ Open Status in a second tab. Show Engine reports actual cycle intervals, includi
 
 Open **Groups** and choose **New group**. PilotAV suggests the first unused number and starts with your current selection. Name the group, then click fixtures to add or remove them. Filter by channel, label, model or universe/address and choose **Add visible** to append the matches. **Add selection** appends channels from Fixtures or a linked Magic Sheet. Use the arrows to order members for effects.
 
-Select a group on the left to edit it. **Revert** discards draft changes. **Save group** updates the current show, including tracks that reference its number. Save the show file to keep edits across restarts. **Select members** sends the ordered channels to the programmer. Existing Magic Sheet captions are preserved and provide display names for unnamed groups.
+Select a group on the left to edit it. Enter an unused **Group number** and click **Save group** to renumber its timeline targets, Magic Sheet buttons and group faders. Existing captions stay as entered. **Revert** discards draft changes. **Save group** updates the current show, including tracks that reference its number. Save the show file to keep edits across restarts. **Select members** sends the ordered channels to the programmer. Existing Magic Sheet captions are preserved and provide display names for unnamed groups.
+
+In **Timeline → + Tracks**, choose **Group** and pick a group by number, name and size. Increasing Count takes successive listed groups, skipping gaps in the numbering. Use **+ Row** to pick unrelated groups. A command line containing just `Group 8`, for example, preselects that group track.
 
 ## Changing the patch
 

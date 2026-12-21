@@ -324,6 +324,9 @@ async function sync(force = false) {
       initialSelection = null;
       resetClip();
     }
+    if (data.show && state?.name === data.name) {
+      magic.updateGroupNumbers(state.show.patch.groups, data.show.patch.groups);
+    }
     state = { ...state, ...data };
     state.show.timelines.forEach((t, i) => (t.position = data.positions[i]));
     selection = selection.filter((n) => state.values[n]);
@@ -1496,7 +1499,12 @@ function renderTimeline(changed) {
     const old = num("track");
     $("track").innerHTML = t.tracks
       .map(
-        (tr, i) => '<option value="' + i + '">' + esc(tr.target) + "</option>",
+        (tr, i) =>
+          '<option value="' +
+          i +
+          '">' +
+          esc(groupTrackLabel(tr.target)) +
+          "</option>",
       )
       .join("");
     $("track").value = Math.min(old, t.tracks.length - 1);
@@ -1611,7 +1619,7 @@ function renderTimeline(changed) {
       const fixture = state.show.patch.fixtures[tr.target];
       const label = fixture
         ? "Ch " + tr.target + (fixture.label ? " · " + fixture.label : "")
-        : tr.target;
+        : groupTrackLabel(tr.target);
       html += lane(
         `<button class="grip" draggable="true" title="Drag to change priority" aria-label="Move track ${i + 1}">⠿</button>
         ${tr.target.startsWith("@") ? "" : `<button class="caret" aria-expanded="${expanded.has(i)}" aria-label="Parameters for ${esc(tr.target)}">${expanded.has(i) ? "▾" : "▸"}</button>`}
@@ -2042,7 +2050,27 @@ function installTrackDialog() {
     type.value = kind;
     function configure(value) {
       let input = document.createElement("input");
-      if (type.value === "timeline") {
+      if (type.value === "group") {
+        input = document.createElement("select");
+        const groups = state.show.patch.groups;
+        const ids = Object.keys(groups);
+        input.add(
+          new Option(ids.length ? "Select group…" : "No groups available", ""),
+        );
+        for (const id of ids) {
+          const size = groups[id].length;
+          input.add(
+            new Option(
+              groupTrackLabel("Group " + id) +
+                " · " +
+                size +
+                (size === 1 ? " fixture" : " fixtures"),
+              id,
+            ),
+          );
+        }
+        if (value && groups[value]) input.value = value;
+      } else if (type.value === "timeline") {
         input = document.createElement("select");
         input.replaceChildren(
           ...state.show.timelines
@@ -2058,13 +2086,13 @@ function installTrackDialog() {
           type.value === "shared" ? "1 + 3 or Group 2" : "First number";
         if (type.value !== "shared") {
           input.type = "number";
-          input.min = type.value === "channel" ? 1 : 0;
+          input.min = 1;
           input.step = 1;
         }
       }
       input.required = true;
       input.setAttribute("aria-label", "Track target");
-      field.replaceChildren("Target", input);
+      field.replaceChildren(type.value === "group" ? "Group" : "Target", input);
       count.disabled = type.value === "obs";
       if (count.disabled) count.value = 1;
     }
@@ -2098,21 +2126,36 @@ function installTrackDialog() {
         if (++obs > 1 || state.show.timelines[timeline]?.obs_track)
           error = "Only one OBS track per timeline";
         note = "Starts at zero · off until enabled";
+      } else if (kind === "group") {
+        const ids = Object.keys(patch.groups),
+          start = ids.indexOf(value);
+        if (start < 0)
+          error = ids.length
+            ? "Select a group"
+            : "Create a group in Groups first";
+        else if (start + n > ids.length)
+          error =
+            "Only " + (ids.length - start) + " groups available from here";
+        else {
+          const batch = ids.slice(start, start + n).map((id) => "Group " + id);
+          note =
+            n === 1
+              ? patch.groups[value].length + " members"
+              : batch.join(", ");
+          targets.push(...batch);
+        }
       } else if (!value) error = "Choose a target";
-      else if (kind === "channel" || kind === "group") {
-        const start = Number(value),
-          group = kind === "group";
-        for (let id = start; id < start + n; id++) {
-          const entry = group ? patch.groups[id] : patch.fixtures[id];
+      else if (kind === "channel") {
+        const start = Number(value);
+        for (let i = 0; i < n; i++) {
+          const id = start + i;
+          const entry = patch.fixtures[id];
           if (!entry) {
-            error = (group ? "Group " : "Channel ") + id + " missing";
+            error = "Channel " + id + " missing";
             break;
           }
-          if (id === start)
-            note = group
-              ? entry.length + " members"
-              : entry.label || entry.model || entry.profile;
-          targets.push((group ? "Group " : "") + id);
+          if (i === 0) note = entry.label || entry.model || entry.profile;
+          targets.push(String(id));
         }
         if (n > 1) note = "From " + start + " through " + (start + n - 1);
       } else {
@@ -2170,7 +2213,9 @@ function installTrackDialog() {
       return tell("Timeline changed. Open Tracks again.", true);
     $("tracksTimeline").textContent = current().name;
     rows.replaceChildren();
-    if (selected.length)
+    const group = /^group\s+(\d+)$/i.exec(expression);
+    if (group) addRow("group", String(Number(group[1])));
+    else if (selected.length)
       for (const id of selected) addRow("channel", String(id));
     else addRow();
     $("batchShared").hidden = selected.length < 2;

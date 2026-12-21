@@ -882,6 +882,26 @@ function createMagicSheets() {
   return {
     draw,
     sheetName: () => sheet()?.name,
+    updateGroupNumbers(before, after) {
+      const removed = Object.keys(before).filter((id) => !after[id]);
+      if (!removed.length) return;
+      const added = Object.keys(after).filter((id) => !before[id]);
+      if (removed.length !== 1 || added.length !== 1) {
+        reset();
+        return;
+      }
+      for (const history of [undo, redo]) {
+        for (const snapshot of history) {
+          for (const item of snapshot.items) {
+            if (
+              (item.kind === "group" || item.kind === "groupFader") &&
+              item.id === Number(removed[0])
+            )
+              item.id = Number(added[0]);
+          }
+        }
+      }
+    },
     endSelection() {
       continuing = false;
     },
