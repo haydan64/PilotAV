@@ -61,6 +61,29 @@ impl Fixture {
         }
         Ok(slots)
     }
+    /// None means the device has no light output. Custom multifunction
+    /// shutter channels need a verified open byte before they can be used.
+    pub fn locate(&self) -> Option<Locate> {
+        let slots = self.slots().ok()?;
+        if self.unassigned()
+            || !slots.iter().any(|s| {
+                matches!(
+                    *s,
+                    "intensity" | "red" | "green" | "blue" | "white" | "amber"
+                )
+            })
+        {
+            return None;
+        }
+        let shutter = slots.contains(&"shutter");
+        let open = match (self.model.as_str(), self.profile.as_str()) {
+            // Martin MAC 250 Krypton manual p.32: open 20–49. 255 is lamp off!
+            ("Mac 250 Krypton 16B", _) => Some(32),
+            (_, "Mover") => Some(255),
+            _ => None,
+        };
+        Some(Locate { shutter, open })
+    }
     pub fn home(&self) -> Result<Values> {
         let mut v = Values::from([("intensity".into(), 0.)]);
         for p in self.slots()? {
@@ -78,6 +101,25 @@ impl Fixture {
         Ok(v)
     }
 }
+#[derive(Clone, Copy, Serialize)]
+pub struct Locate {
+    pub shutter: bool,
+    pub open: Option<u8>,
+}
+impl Locate {
+    pub fn flash(self, custom: Option<u8>) -> Result<Values> {
+        let mut v = Values::from([("intensity".into(), 100.)]);
+        if self.shutter {
+            let byte = self
+                .open
+                .or(custom)
+                .ok_or("Enter the shutter-open DMX value for this fixture")?;
+            v.insert("shutter".into(), f64::from(byte) * 100. / 255.);
+        }
+        Ok(v)
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Patch {
     pub fixtures: Map<u32, Fixture>,

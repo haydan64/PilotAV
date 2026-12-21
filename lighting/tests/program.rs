@@ -20,6 +20,28 @@ fn rig() -> Show {
     s
 }
 #[test]
+fn locate_opens_shutter_without_lamp_commands() {
+    let mut s = rig();
+    let f = s.patch.fixtures.get_mut(&21).unwrap();
+    f.model = "Mac 250 Krypton 16B".into();
+    f.profile = "shutter,intensity,pan".into();
+    let mut values = f.home().unwrap();
+    values.extend(f.locate().unwrap().flash(Some(255)).unwrap());
+    s.base.insert(21, values);
+    assert_eq!(&s.patch.render(&s.base)[&1][..3], &[32, 255, 128]);
+    let f = s.patch.fixtures.get_mut(&21).unwrap();
+    f.model = "Betopper 5ch moving".into();
+    let custom = f.locate().unwrap();
+    assert!(custom.flash(None).is_err());
+    assert_eq!(custom.flash(Some(0)).unwrap()["shutter"], 0.);
+    f.profile = "blower,haze".into();
+    assert!(f.locate().is_none());
+    f.profile = "Dimmer".into();
+    f.universe = 0;
+    f.address = 0;
+    assert!(f.locate().is_none());
+}
+#[test]
 fn full_snapshots() {
     let mut s = rig();
     let ids = s.command("21 Thru 28 - 22 At 75", &[], "A").unwrap();

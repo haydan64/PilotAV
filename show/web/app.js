@@ -659,9 +659,36 @@ $("all").onclick = () => {
   selection = visible();
   pickedFixtures();
 };
+function locateFixture(id, configure) {
+  const f = state.show.patch.fixtures[id],
+    profile = state.locateProfiles[id];
+  if (!profile) return;
+  const rev = state.rev;
+  let open = profile.open;
+  if (profile.shutter && open == null) {
+    const key = JSON.stringify(["locate", state.name, f.model, f.profile]);
+    let stored = sessionStorage.getItem(key);
+    if (configure || stored == null) {
+      const input = prompt(
+        "Shutter open for " +
+          (f.model || f.profile) +
+          " (DMX 0–255). Use the steady-open value in the fixture manual. Shared for this profile in this tab. Shift-click Locate to change.",
+        stored ?? "",
+      );
+      if (input === null) return;
+      if (!/^\d{1,3}$/.test(input.trim()) || Number(input) > 255)
+        return tell("Enter a shutter DMX byte from 0 to 255", true);
+      stored = input.trim();
+      sessionStorage.setItem(key, stored);
+    }
+    open = Number(stored);
+  }
+  return send({ op: "locate", id, open, rev });
+}
 $("fixtures").onclick = (e) => {
   const n = Number(e.target.closest("tr")?.dataset.id);
   if (!n) return;
+  if (e.target.closest("[data-locate]")) return locateFixture(n, e.shiftKey);
   if (e.shiftKey && selection.length) {
     let a = selection.at(-1);
     selection = visible().filter(
@@ -751,6 +778,24 @@ function draw(changed, frameChanged = true) {
           esc(JSON.stringify(o)) +
           '">' +
           esc(o.intensity || "—") +
+          "</td><td>" +
+          (state.locateProfiles?.[n]
+            ? '<button type="button" data-locate aria-label="Locate channel ' +
+              n +
+              '" title="' +
+              (armed
+                ? "Flash this light once at full"
+                : "Preview one flash in sandbox") +
+              (state.locateProfiles[n].shutter &&
+              state.locateProfiles[n].open == null
+                ? " · Shift-click to set shutter"
+                : "") +
+              '" ' +
+              (user !== "operator" || state.locating === n ? "disabled" : "") +
+              ">" +
+              (state.locating === n ? "Locating…" : "Locate") +
+              "</button>"
+            : "—") +
           "</td></tr>"
         );
       })

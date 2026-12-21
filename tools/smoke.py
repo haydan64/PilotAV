@@ -55,6 +55,7 @@ def run(protocol, port, multicast=False):
             request("files", status=403)
             edit("arm", status=403, enable=True)
             edit("obs", status=403, index=0)
+            edit("locate", status=403, id=21)
             request("obs/scenes",status=403)
             request("obs/sources", dict(scene="Intro"), status=403)
             edit("magic", status=403, layout=dict(name="Test", items=[]))
@@ -63,6 +64,18 @@ def run(protocol, port, multicast=False):
             request("action", dict(rev=1, action=dict(op="arm", enable=True)), 409)
             edit("group", id=1, members="21 Thru 28")
             edit("command", line="Group 1 At 75")
+            if protocol=="sacn" and not multicast:
+                before=request("state")
+                edit("locate", id=21)
+                time.sleep(.3)
+                flash=request("state")
+                assert flash["locating"]==21 and flash["dmx"]["1"][:6]==[255]*3+[191]*3
+                assert flash["show"]==before["show"] and not flash["armed"]
+                edit("command", line="21 At 30")
+                time.sleep(.7)
+                after=request("state")
+                assert after["locating"] is None and after["values"]["21"]["intensity"]==30
+                edit("command", line="21 At 75")
             request("action", dict(rev=request("state")["rev"], sheet="Main", selection=[21],
                                    action=dict(op="command", line="Record 1")))
             edit("command", line="Go 1")

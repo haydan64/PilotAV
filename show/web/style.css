@@ -241,6 +241,15 @@ tr.on {
   background: #273d48;
   box-shadow: inset 3px 0 var(--accent);
 }
+#fixtures [data-locate] {
+  min-width: 76px;
+  padding: 3px 7px;
+  font-size: 12px;
+  color: var(--accent);
+}
+#fixtures td:last-child {
+  padding-block: 3px;
+}
 #fixtures {
   cursor: pointer;
 }

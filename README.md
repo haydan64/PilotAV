@@ -12,6 +12,12 @@ cargo run --locked -p pilotav-show
 
 Open [the console](http://127.0.0.1:8731). Choose operator and enter the random password printed on startup. By default the server listens only on loopback and has no lighting destination. The compiled executable embeds the HTML, JavaScript and CSS. Rebuild after editing them. No internet is required at runtime.
 
+## Locate a fixture
+
+In **Fixtures**, click **Locate** on a patched light to dip it for 0.2 seconds and flash at full for 0.7 seconds. Armed output sends the flash live. Sandbox previews it. The engine then releases the fixture to current playback or manual levels. Locate leaves pan and tilt alone and stays out of recordings. Only one fixture flashes at a time.
+
+The [MAC 250 Krypton](https://www.martin.com/en/site_elements/user-manual-a6cd7ac8-4b7e-4f8e-b6ab-928fb1ad772b#page=32) uses shutter byte 32. The built-in Mover assumes a dedicated shutter open at 255. For custom shutter profiles enter the steady-open DMX byte from the fixture manual when prompted. The tab remembers it for that show, model and profile. Shift-click **Locate** to change it.
+
 ## First rehearsal
 
 1. In Fixtures, choose RGB, first channel 21, count 8, universe 1 and address 1. Click Patch. RGB uses a virtual intensity master. IRGB has a physical dimmer slot.
