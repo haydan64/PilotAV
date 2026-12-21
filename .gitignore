@@ -26,3 +26,14 @@ rustc-ice-*.txt
 
 
 /pilotav-cache/
+
+# Local shows, account settings and device pairings
+*.pilotav
+*.pilotav.tmp
+.env
+.env.*
+!.env.example
+operator.xml
+owner.json
+playback-pairs.json
+obs-resume.json
