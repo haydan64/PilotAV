@@ -1,0 +1,41 @@
+name: Workspace
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --component rustfmt,clippy
+          rustup override set stable-x86_64-pc-windows-gnu
+          "C:\mingw64\bin" >> $env:GITHUB_PATH
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo fmt --all --check
+      - run: node tools/licenses.cjs
+      - run: node --test tools/release.test.cjs tools/keys.test.cjs tools/brush.test.cjs tools/magic.test.cjs tools/timeline-cues.test.cjs tools/waveforms.test.cjs
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked -p pilotav-show
+      - run: node tools/loopback.cjs
+      - run: node tools/loopback.cjs --stall
+      - run: node tools/smoke.cjs --unicast-only
+      - run: node tools/gdtf.test.cjs
+      - run: cargo build --locked --workspace --release
+      - run: node tools/soak.cjs 5 --wire
+      - run: node tools/package.cjs
+      - run: node tools/gdtf.test.cjs --installed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PilotAV-${{ runner.os }}
+          path: target/installer/PilotAV-Setup*
+          if-no-files-found: error

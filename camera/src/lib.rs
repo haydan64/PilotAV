@@ -303,7 +303,12 @@ impl Publisher {
                 .rev()
                 .zip(out.chunks_exact_mut(stride))
             {
-                for (s, d) in src.chunks_exact(4).zip(row.chunks_exact_mut(4)) {
+                for (s, d) in src
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(row.as_chunks_mut::<4>().0)
+                {
                     d.copy_from_slice(&[s[2], s[1], s[0], 255]);
                 }
             }

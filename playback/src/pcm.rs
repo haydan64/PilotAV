@@ -30,7 +30,7 @@ impl Queue {
     }
 
     pub fn push(&mut self, data: &[u8]) {
-        self.samples.extend(data.chunks_exact(4).map(|v| {
+        self.samples.extend(data.as_chunks::<4>().0.iter().map(|v| {
             [
                 i16::from_le_bytes([v[0], v[1]]),
                 i16::from_le_bytes([v[2], v[3]]),
@@ -61,7 +61,7 @@ impl Queue {
             self.fill += 0.01 * (error - self.fill);
         }
         let step = 1. + self.fill.signum() * ((self.fill.abs() - 5.).max(0.) * 0.00015).min(0.002);
-        for frame in out.chunks_exact_mut(4) {
+        for frame in out.as_chunks_mut::<4>().0 {
             if self.ready && self.samples.len() < 2 {
                 self.ready = false;
                 self.underruns += 1;
@@ -114,7 +114,7 @@ mod tests {
                 }
                 q.render(&mut block);
                 if i > 12 {
-                    assert!(block.chunks_exact(4).all(|s| s == [1, 2, 3, 4]));
+                    assert!(block.as_chunks::<4>().0.iter().all(|s| *s == [1, 2, 3, 4]));
                 }
             }
             assert_eq!((q.underruns, q.overruns), (0, 0));
@@ -146,7 +146,13 @@ mod tests {
             q.render(&mut block);
             if tick > 5 {
                 assert!((40..=50).contains(&q.buffered_ms()));
-                assert!(block.chunks_exact(4).all(|s| s == [32, 11, 1, 90]));
+                assert!(
+                    block
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|s| *s == [32, 11, 1, 90])
+                );
             }
         }
         assert_eq!((q.underruns, q.overruns), (0, 0));

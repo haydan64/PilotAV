@@ -12,7 +12,7 @@ use std::{
 };
 use tungstenite::{Message, WebSocket};
 
-#[derive(Default, serde::Serialize)]
+#[derive(Default, Clone, serde::Serialize)]
 pub struct SyncState {
     pub timeline: Option<String>,
     pub duration: f64,
@@ -87,7 +87,8 @@ pub(super) fn checkpoint(app: &super::App) -> std::io::Result<()> {
     // disarm must never be undone by a late timer write.
     let mut cache = app.checkpoint.lock().unwrap();
     let path = app.directory.join(RESUME);
-    let d = app.desk.lock().unwrap();
+    let mut d = app.desk.lock().unwrap();
+    d.sync_live(&app.live);
     let Some(t) = d
         .obs
         .timeline
@@ -348,7 +349,8 @@ struct Target {
     controls: Vec<Control>,
 }
 fn target(app: &Shared) -> Option<Target> {
-    let d = app.desk.lock().unwrap();
+    let mut d = app.desk.lock().unwrap();
+    d.sync_live(&app.live);
     let name = d.obs.timeline.as_ref()?;
     let t = d.show.timelines.iter().find(|t| &t.name == name)?;
     Some(scene_target(
@@ -713,6 +715,7 @@ pub fn start(app: Shared) {
                 Ok((label, duration)) => {
                     d.obs.status = label;
                     d.obs.duration = duration;
+                    app.live.duration(duration);
                     due = Instant::now()
                         + Duration::from_millis(if t.playing && !t.controls.is_empty() {
                             40

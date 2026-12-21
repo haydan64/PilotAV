@@ -183,3 +183,37 @@ assert.deepEqual(
 assert.deepEqual(parameterGroups(["white", "pan", "zoom"]), [
   ["white", ["white"]], ["pan", ["pan"]], ["zoom", ["zoom"]],
 ]);
+
+const { changeRange, placeSet } = require("../show/web/keys.js");
+assert.equal(changeRange(sample, 2, 3, null).intensity.length, 4);
+assert.throws(() => changeRange(sample, 2, 3, 1), /collide/);
+assert.throws(() => changeRange(sample, 0, 1, -1), /zero/);
+assert.equal(changeRange(sample, 2, 3, .25).pan[0].time, 3.25);
+assert.equal(sample.pan[0].time, 3);
+const set = [[1, {start: 5}, "B"], [0, {start: 2}, "A"]];
+assert.deepEqual(placeSet(set, 9, [{target:"A"},{target:"B"}]).map(([,c])=>c.start), [12,9]);
+assert.throws(() => placeSet(set, 9, []), /targets/);
+
+const {editPoints}=require("../show/web/keys.js");
+const ids=new Set([1,3]);
+assert.deepEqual(editPoints(sample.intensity,ids,null).map(k=>k.time),[0,2,4,5]);
+assert.throws(()=>editPoints(sample.intensity,ids,k=>({...k,time:k.time+1})),/collide/);
+assert.equal(editPoints(sample.intensity,ids,k=>({...k,value:k.value+1}))[3].value,31);
+assert.equal(sample.intensity[3].value,30);
+
+const {timebase, frameLabel, parseLabel} = require("../show/web/keys.js");
+assert.equal(frameLabel(1800,"29.97 DF"),"00:01:00;02");
+assert.equal(frameLabel(17982,"29.97 DF"),"00:10:00;00");
+assert.equal(frameLabel(107892,"29.97 DF"),"01:00:00;00");
+assert.equal(frameLabel(3600,"59.94 DF"),"00:01:00;04");
+assert.equal(parseLabel("00:01:00;03","59.94 DF"),null);
+assert.equal(parseLabel("00:00:00:24","24"),null);
+assert.equal(parseLabel("00:00:01:00"),30);
+for (const rate of ["23.976","24","25","29.97","29.97 DF","30","50","59.94","59.94 DF","60"]) {
+  const n=timebase(rate).nominal;
+  for (let m=0;m<150;m++)
+    for (let i=-5;i<=5;i++) {
+      const frame=Math.max(0,m*n*60+i);
+      assert.equal(parseLabel(frameLabel(frame,rate),rate),frame);
+    }
+}

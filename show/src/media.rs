@@ -24,6 +24,10 @@ struct Receiver {
     released: bool,
     #[serde(skip)]
     stop: u64,
+    #[serde(skip)]
+    pending_stop: bool,
+    #[serde(skip, default = "token")]
+    start_ticket: String,
     handle: String,
     name: String,
     output: String,
@@ -72,8 +76,22 @@ impl Library {
         drop(f);
         fs::rename(tmp, &self.registry)
     }
+    pub fn output_counts(&self) -> (usize, usize) {
+        self.devices
+            .lock()
+            .unwrap()
+            .values()
+            .fold((0, 0), |(active, pending), d| {
+                (
+                    active + usize::from(d.active.is_some()),
+                    pending + usize::from(d.pending_stop),
+                )
+            })
+    }
     pub fn stop_outputs(&self) {
         for device in self.devices.lock().unwrap().values_mut() {
+            device.pending_stop |= device.active.is_some();
+            device.start_ticket = token();
             device.stop += 1;
             device.active = None;
         }
@@ -82,7 +100,7 @@ impl Library {
         let devices = self.devices.lock().unwrap();
         let mut rows=devices.values().filter(|d|!d.released&&(d.claimed||d.last.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs()<5))).map(|d|{
        let report=d.last.as_ref().map(|(_,r)|r);
-       json!({"config":d.config,"active":d.active.is_some(),"id":d.id,"claimed":d.claimed,"handle":d.handle,"name":d.name,"output":d.output,"online":d.last.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs()<3),"report":report})
+       json!({"config":d.config,"active":d.active.is_some(),"pendingStop":d.pending_stop,"startTicket":d.start_ticket,"id":d.id,"claimed":d.claimed,"handle":d.handle,"name":d.name,"output":d.output,"online":d.last.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs()<3),"report":report})
      }).collect::<Vec<_>>();
         rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         json!(rows)
@@ -107,6 +125,7 @@ fn hash_ok(s: &str) -> bool {
 }
 async fn library(State(a): State<Shared>, h: HeaderMap) -> Api {
     operator(&a, &h)?;
+    let programming = a.desk.lock().unwrap().programming();
     let mut files = vec![];
     let mut dir = disk::read_dir(&a.media.root).await.map_err(io)?;
     while let Some(f) = dir.next_entry().await.map_err(io)? {
@@ -123,9 +142,8 @@ async fn library(State(a): State<Shared>, h: HeaderMap) -> Api {
                 .await
                 .unwrap_or(false)
         {
-            let d = a.desk.lock().unwrap();
             info["used"] = json!(
-                d.show
+                programming
                     .timelines
                     .iter()
                     .filter(|t| t.media_clips().any(|c| c.hash == hash))
@@ -164,6 +182,11 @@ async fn enable(State(a): State<Shared>, h: HeaderMap, Json(v): Json<Value>) -> 
             .map_err(io)?;
         return Ok(Json(json!({})));
     }
+    // Serialize run requests with global release, always desk before devices.
+    let guard = (v["run"] == true).then(|| a.desk.lock().unwrap());
+    if guard.as_ref().is_some_and(|d| d.sandbox) {
+        return Err(bad("Leave rehearsal lock before starting playback".into()));
+    }
     let mut devices = a.media.devices.lock().unwrap();
     let mut next = devices.clone();
     let handle = v["handle"]
@@ -178,6 +201,12 @@ async fn enable(State(a): State<Shared>, h: HeaderMap, Json(v): Json<Value>) -> 
             return Err(bad("Claim this receiver first".into()));
         }
         if run {
+            if v["startTicket"].as_str() != Some(d.start_ticket.as_str()) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    "Playback changed. Refresh and confirm again".into(),
+                ));
+            }
             if !d.config.outputs.iter().any(|o| o.enabled) {
                 return Err(bad("Enable at least one output in Configure".into()));
             }
@@ -187,16 +216,20 @@ async fn enable(State(a): State<Shared>, h: HeaderMap, Json(v): Json<Value>) -> 
                 .filter(|(at, _)| at.elapsed().as_secs() < 3)
                 .and_then(|(_, r)| r["boot"].as_str())
                 .ok_or_else(|| bad("Receiver offline or requires a Playback update".into()))?;
+            d.pending_stop = false;
             d.active = Some(boot.into())
         } else {
+            d.pending_stop |= d.active.is_some();
             d.active = None;
             d.stop += 1
         }
+        d.start_ticket = token();
         *devices = next;
         return Ok(Json(json!({})));
     }
     if v["remove"] == true && d.claimed {
         // Retain the signed release until an offline receiver can collect it.
+        d.active = None;
         d.released = true;
         d.last = None;
     } else {
@@ -233,6 +266,7 @@ async fn enable(State(a): State<Shared>, h: HeaderMap, Json(v): Json<Value>) -> 
         }
         d.output = output.into();
     }
+    d.start_ticket = token();
     a.media.save(&next).map_err(io)?;
     *devices = next;
     Ok(Json(json!({})))
@@ -420,6 +454,8 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
                     claimed: false,
                     released: false,
                     stop: 0,
+                    pending_stop: false,
+                    start_ticket: token(),
                     config: Default::default(),
                     active: None,
                 },
@@ -429,8 +465,21 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
         if device.id != id {
             return Err(denied());
         }
+        if device
+            .last
+            .as_ref()
+            .is_none_or(|(_, last)| last["boot"] != report["boot"])
+        {
+            device.start_ticket = token();
+        }
         if device.active.as_deref() != report["boot"].as_str() {
             device.active = None
+        }
+        if device.pending_stop
+            && report["stopped"].as_u64() == Some(device.stop)
+            && report["outputs"].as_array().is_some_and(Vec::is_empty)
+        {
+            device.pending_stop = false;
         }
         device.last = Some((Instant::now(), report));
         if !device.claimed {
@@ -445,11 +494,22 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
             device.active.is_some() && !device.released,
         )
     };
-    let d = a.desk.lock().unwrap();
+    let sample = a.live.sample();
+    let sample_age = sample.at.elapsed().as_secs_f64();
+    let show = &sample.source;
+    let (position, playing) = show
+        .main_index()
+        .map(|i| {
+            let (position, playing, _) = sample.clocks[i];
+            (position, playing)
+        })
+        .unwrap_or((0., false));
+    let allowed = sample.allowed;
+    let revision = sample.rev;
     let mut clips = vec![];
-    let t = d.show.main_index().map(|i| &d.show.timelines[i]);
+    let t = show.main_index().map(|i| &show.timelines[i]);
     if !released && let Some(t) = t {
-        collect(&d.show, t, 0., (0., f64::MAX), &mut clips, &mut 1024).map_err(bad)?
+        collect(show, t, 0., (0., f64::MAX), &mut clips, &mut 1024).map_err(bad)?
     }
     // Resolve direct tracks before the named-feed filter used by older players.
     clips.retain_mut(|x| {
@@ -466,8 +526,18 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
         x["clip"]["output"] = json!(output);
         true
     });
-    let payload=json!({"config":config,"active":active,"output":output,"clips":clips,"position":t.map_or(0.,|t|t.position),"playing":t.is_some_and(|t|t.playing),"revision":d.rev,"stop":stop,"released":released}).to_string();
-    drop(d);
+    // A stop may have overtaken collection of a large nested schedule.
+    let active = active
+        && a.media
+            .devices
+            .lock()
+            .unwrap()
+            .get(key)
+            .is_some_and(|device| {
+                device.stop == stop && device.active.is_some() && !device.released
+            });
+    let boundary = t.and_then(|t| t.projection_boundary(position));
+    let payload=json!({"boundary":boundary,"sample_age":sample_age,"jump":sample.jump,"config":config,"active":active && allowed,"output":output,"clips":clips,"position":position,"playing":playing,"revision":revision,"stop":stop,"released":released}).to_string();
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(challenge.as_bytes());
     mac.update(payload.as_bytes());

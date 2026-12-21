@@ -116,7 +116,31 @@
     } catch { audioError = "Audio mixer unavailable"; }
     finally { URL.revokeObjectURL(url); }
   }
+  // Keep a small presentation queue when the browser has already decoded
+  // a future frame. VideoFrame holds a reference to the decoded surface.
+  function discardFrames(v) {
+    for (const frame of v.frames || []) frame.close();
+    v.frames = [];
+  }
+  function captureFrame(v) {
+    if (v.noFrames || v.seeking || v.paused || v.readyState < 2 || !v.videoWidth) return;
+    try {
+      const frame = new VideoFrame(v);
+      const last = v.frames.at(-1);
+      if (last && frame.timestamp <= last.timestamp) {
+        frame.close();
+        return;
+      }
+      v.frames.push(frame);
+      if (v.frames.length > 3) v.frames.shift().close();
+    } catch {
+      // Older renderers can still present the video element directly.
+      v.noFrames = true;
+      discardFrames(v);
+    }
+  }
   function remove(key, v) {
+    discardFrames(v);
     v.bus?.disconnect();
     v.pause();
     v.removeAttribute("src");
@@ -189,7 +213,12 @@
     const age = data.age + Math.max(0, (now - stamp) / 1000),
       c = data.clock,
       fade = Math.min(1, Math.max(0, 1 + data.grace - age)),
-      time = c.position + (c.playing ? age : 0);
+      projected = c.position + (c.playing ? age : 0),
+      [end, repeat] = c.boundary || [Infinity, null],
+      loop = repeat != null && end > repeat,
+      held = c.playing && projected >= end && !loop,
+      time = !c.playing || projected < end ? projected :
+        loop ? repeat + (projected - end) % (end - repeat) : end;
     report = { running, position: time, drops, audioDrops, active: 0 };
     const display = ["fullscreen","window"].includes(data.channel.mode),
       route = data.channel.audio || (display ? "default" : "off"),
@@ -211,14 +240,17 @@
       let v = layers.get(key);
       if (!v) {
         v = document.createElement("video");
+        v.frames = [];
         v.muted = true;
         v.playsInline = true;
         v.preload = "auto";
         v.src = "file/" + a.hash;
         layers.set(key, v);
         const sample = (_, meta) => {
+          if (layers.get(key) !== v) return;
           v.presented = meta.mediaTime;
-          if (layers.has(key)) v.requestVideoFrameCallback(sample);
+          captureFrame(v);
+          v.requestVideoFrameCallback(sample);
         };
         v.requestVideoFrameCallback?.(sample);
       }
@@ -229,15 +261,33 @@
       if (v.readyState < 1) continue;
       const local = Math.max(x.from, time) - x.start,
         target = a.offset + local,
-        play = c.playing && time >= x.from;
+        play = c.playing && !held && time >= x.from;
       if (target >= v.duration) {
         v.pause();
         continue;
       }
       const diff = target - v.currentTime;
-      if (!play && !v.paused) v.pause();
-      if (!v.seeking && Math.abs(diff) > (play ? 0.18 : 0.001)) {
-        v.currentTime = target;
+      if (!play && !v.paused) { v.pause(); discardFrames(v); }
+      // The clock poll can arrive after the local projection has already
+      // crossed a loop. Seek once at the wrap, never twice for the same turn.
+      const wrapped = loop ? v.lastTime - time > (end-repeat)/2 : c.position < v.lastPosition;
+      const jump = v.jump !== c.jump || wrapped || (play && !v.wasPlaying);
+      v.lastTime = time;
+      v.wasPlaying = play;
+      if (jump) v.realign = true;
+      v.lastPosition = c.position;
+      if (!v.seeking) {
+        const tolerance = play && !v.realign ? (v.muted ? 0.09 : 0.18) : 0.001;
+        if (Math.abs(diff) > tolerance) {
+          discardFrames(v);
+          // WebM block timestamps round to milliseconds. At a nominal frame
+          // boundary the next image can start up to half a tick later.
+          v.currentTime = play || a.audio_only ? target :
+            Math.min(target + 0.0005, Math.max(target, v.duration - 0.000001));
+          v.presented = undefined;
+        }
+        v.jump = c.jump;
+        v.realign = false;
       }
       const level = Math.max(
         0,
@@ -252,21 +302,23 @@
         v.bus = mixer.context.createMediaElementSource(v);
         v.bus.connect(mixer.node);
       }
-      v.muted = data.channel.volume === 0 || route === "off" ||
+      v.muted = v.seeking || data.channel.volume === 0 || route === "off" ||
         (native ? !v.bus : route !== "default");
-      if (play && v.paused && v.readyState >= 2 && !v.pending) {
+      if (play && v.paused && v.readyState >= 1 && !v.pending) {
         v.pending = true;
         v.play()
           .catch(() => (v.blocked = true))
           .finally(() => (v.pending = false));
       }
       if (v.blocked) error = "Browser blocked playback";
+      // Start the decoder while seeking, but never composite the old frame.
+      if (v.seeking) continue;
       // Never time-stretch audible clips to chase frame presentation jitter.
       // Explicit seeks and large transport changes are handled above.
       if (!v.muted && v.playbackRate !== 1) v.playbackRate = 1;
       if (v.muted && play && !v.paused && !v.seeking && now >= (v.nextRate || 0)) {
-        const rate = Math.abs(diff) < 0.035 ? 1 :
-          1 + Math.max(-0.04, Math.min(0.04, diff * 0.4));
+        const rate = Math.abs(diff) < 0.012 ? 1 :
+          1 + Math.max(-0.04, Math.min(0.04, diff * 0.8));
         if (rate === 1 || Math.abs(rate - v.playbackRate) > 0.003)
           v.playbackRate = rate;
         v.nextRate = now + 250;
@@ -285,7 +337,11 @@
         const w = v.videoWidth * scale,
           h = v.videoHeight * scale;
         ctx.globalAlpha = a.opacity * level;
-        ctx.drawImage(v, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+        if (play) captureFrame(v);
+        // WebM timestamps can be rounded to the nearest millisecond.
+        const due = play && v.frames.findLast(f => f.timestamp <= target * 1e6 + 500);
+        if (due) report.frame = due.timestamp / 1e6;
+        ctx.drawImage(due || v, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
         ctx.globalAlpha = 1;
       }
     }

@@ -1,3 +1,6 @@
+mod gdtf;
+mod ion;
+mod live;
 mod media;
 mod network;
 mod obs;
@@ -23,6 +26,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn new_show() -> Show {
+    Show {
+        lighting: LightingSettings {
+            priority: Some(100),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
 fn setting(k: &str, d: &str) -> String {
     env::var(format!("PILOTAV_{k}")).unwrap_or_else(|_| d.into())
 }
@@ -35,6 +47,7 @@ fn token() -> String {
     format!("{:032x}", u128::from_be_bytes(random_bytes()))
 }
 const PERIOD: Duration = Duration::from_millis(25);
+#[derive(Clone)]
 struct ActiveLocate {
     started: Instant,
     id: u32,
@@ -45,14 +58,92 @@ struct Frame {
     owners: Owners,
     dmx: Frames,
 }
-#[derive(Default, serde::Serialize)]
+#[derive(Default, Clone, serde::Serialize)]
 struct Timing {
     ticks: u64,
     late: u64,
     longest_ms: f64,
+    max_lateness_ms: f64,
+    missed_periods: u64,
+    missed_in_work: u64,
+    max_wake_ms: f64,
+    max_work_ms: f64,
+    output_ticks: u64,
+    eval_ms: f64,
+    send_ms: f64,
+    max_eval_ms: f64,
+    max_send_ms: f64,
+    slow_eval: u64,
+    slow_send: u64,
     interval_ms: f64,
 }
+impl Timing {
+    fn arrival(&mut self, late: Duration, overrun: Duration) -> u64 {
+        let missed = (late.as_nanos() / PERIOD.as_nanos()) as u64;
+        self.missed_periods += missed;
+        self.missed_in_work += (overrun.as_nanos() / PERIOD.as_nanos()) as u64;
+        self.max_lateness_ms = self.max_lateness_ms.max(late.as_secs_f64() * 1000.);
+        self.max_wake_ms = self
+            .max_wake_ms
+            .max(late.saturating_sub(overrun).as_secs_f64() * 1000.);
+        missed
+    }
+    fn output(&mut self, eval: Duration, send: Duration) {
+        self.output_ticks += 1;
+        self.slow_eval += u64::from(eval >= PERIOD);
+        self.slow_send += u64::from(send >= PERIOD);
+        let (eval, send) = (eval.as_secs_f64() * 1000., send.as_secs_f64() * 1000.);
+        self.eval_ms += eval;
+        self.send_ms += send;
+        self.max_eval_ms = self.max_eval_ms.max(eval);
+        self.max_send_ms = self.max_send_ms.max(send);
+    }
+}
+#[test]
+fn overrun_does_not_double_count_late_wake() {
+    let mut timing = Timing::default();
+    assert_eq!(timing.arrival(PERIOD * 3, PERIOD * 2), 3);
+    assert_eq!(timing.arrival(PERIOD, Duration::ZERO), 1);
+    assert_eq!((timing.missed_periods, timing.missed_in_work), (4, 2));
+    assert_eq!(timing.max_wake_ms, 25.);
+    timing.output(PERIOD, Duration::from_millis(1));
+    assert_eq!((timing.slow_eval, timing.slow_send), (1, 0));
+}
 impl Desk {
+    // Programming is immutable between revisions. Position and cue elapsed
+    // times advance independently and must be sampled under the same lock.
+    fn programming(&mut self) -> Arc<Show> {
+        if let Some((rev, show)) = &self.revision_snapshot
+            && *rev == self.rev
+        {
+            return show.clone();
+        }
+        let show = Arc::new(self.show.clone());
+        self.revision_snapshot = Some((self.rev, show.clone()));
+        show
+    }
+    fn save_snapshot(&mut self) -> impl FnOnce() -> Show + use<> {
+        let show = self.programming();
+        let times: Vec<_> = self
+            .show
+            .timelines
+            .iter()
+            .map(|t| (t.position, t.playing, t.resting))
+            .collect();
+        let elapsed: Vec<_> = self.show.calls.iter().map(|c| c.elapsed).collect();
+        move || {
+            let mut copy = (*show).clone();
+            for (t, (position, playing, resting)) in copy.timelines.iter_mut().zip(times) {
+                t.position = position;
+                t.playing = playing;
+                t.resting = resting;
+            }
+            for (c, time) in copy.calls.iter_mut().zip(elapsed) {
+                c.elapsed = time
+            }
+            storage::snapshot(copy)
+        }
+    }
     fn frame(&mut self) -> Arc<Frame> {
         self.cache
             .get_or_insert_with(|| {
@@ -77,7 +168,7 @@ impl Desk {
             })
             .clone()
     }
-    fn tick(&mut self, dt: Duration) {
+    fn tick(&mut self, elapsed: Duration, dt: Duration) {
         self.timing.ticks += 1;
         self.timing.interval_ms = dt.as_secs_f64() * 1000.;
         self.timing.longest_ms = self.timing.longest_ms.max(self.timing.interval_ms);
@@ -98,7 +189,7 @@ impl Desk {
         }
         if self.show.advancing() {
             self.show.tick_with_media(
-                dt.as_secs_f64(),
+                elapsed.as_secs_f64(),
                 self.obs
                     .timeline
                     .as_deref()
@@ -109,15 +200,23 @@ impl Desk {
     }
 }
 struct Desk {
+    at: Instant,
+    epoch: u64,
+    jump: u64,
     generation: u64,
     cache: Option<Arc<Frame>>,
+    revision_snapshot: Option<(u64, Arc<Show>)>,
     locate: Option<ActiveLocate>,
     preview: Option<String>,
     timing: Timing,
     show: Show,
     name: String,
     rev: u64,
+    recovery: bool,
+    shutting_down: bool,
+    sandbox: bool,
     armed: bool,
+    release_id: u64,
     obs: obs::SyncState,
     status: String,
     frames: u64,
@@ -126,6 +225,7 @@ struct Desk {
     redo: Vec<Vec<Timeline>>,
 }
 struct App {
+    live: live::Bus,
     media: media::Library,
     desk: Mutex<Desk>,
     sessions: Mutex<HashMap<String, (String, Instant)>>,
@@ -200,7 +300,24 @@ async fn files(State(a): State<Shared>, h: HeaderMap) -> Api {
     .await
     .unwrap()
 }
-async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
+async fn state(State(a): State<Shared>, h: HeaderMap) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let Ok(permit) = READERS.try_acquire() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Too many concurrent state reads",
+        )
+            .into_response();
+    };
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        read_state(a, h).into_response()
+    })
+    .await
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+fn read_state(a: Shared, h: HeaderMap) -> Api {
     let user = authorize(&a, &h)?;
     let known = |name: &str| {
         h.get(name)
@@ -208,10 +325,11 @@ async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
             .and_then(|v| v.parse::<u64>().ok())
     };
     let mut d = a.desk.lock().unwrap();
+    d.sync_live(&a.live);
     let frame = d.frame();
     let full = known("x-show-revision") != Some(d.rev);
     let include_frame = full || known("x-frame-generation") != Some(d.generation);
-    let show = full.then(|| d.show.clone());
+    let show = full.then(|| d.programming());
     let playing: Vec<_> = d.show.timelines.iter().map(|t| t.playing).collect();
     let positions: Vec<_> = d.show.timelines.iter().map(|t| t.position).collect();
     let calls: Vec<_> = d.show.calls.iter().map(|c| (&c.sheet, c.number)).collect();
@@ -220,18 +338,23 @@ async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
         .keys()
         .map(|&u| (u, a.network.dest.address(u)))
         .collect();
+
     let mut data = json!({
-        "obs":d.obs,"user":user, "name":d.name, "rev":d.rev, "armed":d.armed, "status":d.status,
+        "obs":d.obs,"user":user, "name":d.name, "rev":d.rev, "recovery":d.recovery,"sandbox":d.sandbox,"armed":d.armed, "status":d.status,
         "locating":d.locate.as_ref().map(|f|f.id),
+        "undoCount":d.undo.len(),"redoCount":d.redo.len(),
         "preview":d.preview,
         "frames":d.frames, "last":d.last, "generation":d.generation, "timing":d.timing,
-        "playing":playing, "positions":positions, "calls":calls,
+        "transport":d.show.timelines.iter().map(Timeline::state).collect::<Vec<_>>(),"playing":playing, "positions":positions, "calls":calls,
         "destination":a.network.dest.label(), "interface":a.network.interface,
         "subnet":a.network.subnet, "webBind":a.network.bind, "targets":targets,
-        "protocol":if a.network.art{"Art-Net"}else{"sACN"}, "priority":a.network.priority
+        "protocol":if a.network.art{"Art-Net"}else{"sACN"}, "priority":d.show.lighting.priority.unwrap_or(a.network.priority), "lighting":d.show.lighting
     });
     // Serialize the large payloads outside the playback lock.
     drop(d);
+    let (active, pending) = a.media.output_counts();
+    data["playbackActive"] = json!(active);
+    data["pendingStops"] = json!(pending);
     if let Some(show) = show {
         // Resolve group and range targets once per revision, including empty tracks.
         let params: Vec<Vec<_>> = show
@@ -262,7 +385,10 @@ async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
         );
         data["trackParams"] = json!(params);
         data["mainIndex"] = json!(show.main_index());
-        data["show"] = json!(show);
+        data["show"] = json!(&*show);
+        for (index, position) in positions.into_iter().enumerate() {
+            data["show"]["timelines"][index]["position"] = json!(position);
+        }
     }
     if include_frame {
         data["values"] = json!(frame.values);
@@ -294,6 +420,9 @@ enum TrackEdit {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Action {
+    Sandbox {
+        enable: bool,
+    },
     EffectLibrary {
         id: u32,
         preset: Option<EffectPreset>,
@@ -318,6 +447,8 @@ enum Action {
         first: u32,
         count: u16,
         fixture: Fixture,
+        definition: Option<definition::Definition>,
+        mode: Option<String>,
     },
     Group {
         id: u32,
@@ -325,6 +456,10 @@ enum Action {
         name: Option<String>,
         create: Option<bool>,
         previous: Option<u32>,
+    },
+    Lighting {
+        #[serde(deserialize_with = "parse_lighting")]
+        settings: LightingSettings,
     },
     Map {
         logical: u16,
@@ -382,6 +517,17 @@ enum Action {
         index: usize,
         target: String,
     },
+    BlindKeys {
+        index: usize,
+        track: usize,
+        clip: usize,
+        keys: std::collections::BTreeMap<String, Vec<Key>>,
+    },
+    ClipBatch {
+        index: usize,
+        remove: Vec<(usize, usize)>,
+        insert: Vec<(usize, Clip)>,
+    },
     Clip {
         index: usize,
         track: usize,
@@ -415,6 +561,9 @@ enum Action {
         mode: String,
         #[serde(alias = "cue")]
         position: Option<f64>,
+    },
+    ClockRate {
+        rate: FrameRate,
     },
     Timecode {
         index: usize,
@@ -456,6 +605,12 @@ enum Action {
         name: String,
     },
     Logout,
+}
+// Internally tagged enums buffer map keys as strings. Let JSON decode numeric universes.
+fn parse_lighting<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<LightingSettings, D::Error> {
+    serde_json::from_value(Value::deserialize(d)?).map_err(serde::de::Error::custom)
 }
 fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
     use Action::*;
@@ -505,10 +660,31 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             first,
             count,
             fixture,
+            definition,
+            mode,
         } => {
-            s.patch.add(*first, *count, fixture.clone())?;
+            let (fixture, initial) = match (definition, mode) {
+                (Some(profile), Some(name)) => profile.compile(name, fixture.clone())?,
+                (None, None) => (fixture.clone(), fixture.home()?),
+                _ => return Err("Choose a fixture definition and mode together".into()),
+            };
+            if let (Some(profile), Some(mode)) = (definition, mode) {
+                let entry = definition::Imported {
+                    mode: mode.clone(),
+                    definition: profile.clone(),
+                };
+                if s.patch
+                    .definitions
+                    .get(&fixture.model)
+                    .is_some_and(|old| old != &entry)
+                {
+                    return Err("Definition changed. Use a distinct model or mode name".into());
+                }
+                s.patch.definitions.insert(fixture.model.clone(), entry);
+            }
+            s.patch.add(*first, *count, fixture)?;
             for i in 0..*count {
-                s.base.insert(first + u32::from(i), fixture.home()?);
+                s.base.insert(first + u32::from(i), initial.clone());
             }
         }
         Group {
@@ -549,6 +725,7 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 }
             }
         }
+        Lighting { settings } => s.lighting = settings.clone(),
         Map { logical, output } => {
             if !(1..=63999).contains(logical) || !(1..=63999).contains(output) {
                 return Err("Invalid universe".into());
@@ -596,11 +773,17 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 .look
                 .remove(id);
         }
+        ClockRate { rate } => {
+            if s.timelines.iter().any(|t| t.playing) {
+                return Err("Pause all timelines before changing timecode rate".into());
+            }
+            s.frame_rate = *rate;
+        }
         Timecode { index, frame } => {
             if Some(*index) != s.main_index() {
                 return Err("Only the main timeline accepts show timecode".into());
             }
-            s.timelines[*index].position = *frame as f64 / 30.;
+            s.timelines[*index].position = s.frame_rate.seconds(*frame);
         }
         MainClock { index } => {
             if *index >= s.timelines.len() {
@@ -809,6 +992,67 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 target: target.clone(),
                 clips: vec![],
             }),
+        BlindKeys {
+            index,
+            track,
+            clip,
+            keys,
+        } => {
+            let tr = s
+                .timelines
+                .get_mut(*index)
+                .and_then(|t| t.tracks.get_mut(*track))
+                .ok_or("Missing lighting track")?;
+            if tr.target.starts_with('@') {
+                return Err("Choose a lighting track".into());
+            }
+            tr.clips.get_mut(*clip).ok_or("Missing lighting clip")?.keys = keys.clone();
+        }
+        ClipBatch {
+            index,
+            remove,
+            insert,
+        } => {
+            let tracks = &mut s
+                .timelines
+                .get_mut(*index)
+                .ok_or("Timeline missing")?
+                .tracks;
+            let mut order = remove.clone();
+            order.sort_unstable();
+            order.dedup();
+            if order.len() != remove.len() || order.len() + insert.len() == 0 {
+                return Err("Empty or repeated selection".into());
+            }
+            // All indices refer to the incoming revision. Validate the resulting
+            // show as a unit so a collision never erases a neighbouring clip.
+            for (i, j) in order.into_iter().rev() {
+                let tr = tracks.get_mut(i).ok_or("Missing track")?;
+                if j >= tr.clips.len() {
+                    return Err("Missing clip".into());
+                }
+                tr.clips.remove(j);
+            }
+            let mut changed = std::collections::BTreeSet::new();
+            for (i, c) in insert {
+                tracks
+                    .get_mut(*i)
+                    .ok_or("Missing track")?
+                    .clips
+                    .push(c.clone());
+                changed.insert(*i);
+            }
+            for i in changed {
+                tracks[i].clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+                if tracks[i]
+                    .clips
+                    .windows(2)
+                    .any(|p| p[0].start + p[0].length > p[1].start + 1e-8)
+                {
+                    return Err("Selection overlaps another clip".into());
+                }
+            }
+        }
         Clip {
             index,
             track,
@@ -868,11 +1112,9 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
             match mode.as_str() {
                 "play" => t.playing = true,
-                "pause" => t.playing = false,
-                "stop" => {
-                    t.playing = false;
-                    t.position = 0.
-                }
+                "pause" => t.pause(),
+                "release" => t.release(false),
+                "stop" => t.release(true),
                 "seek" => t.position = position.ok_or("Missing time")?,
                 "next" => t.advance(0., true),
                 "goto" => {
@@ -894,17 +1136,36 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
 }
 fn apply(a: &App, r: Request, user: String) -> Api {
     use Action::*;
-    let _files = (!matches!(r.action, Arm { enable: false })).then(|| a.files.lock().unwrap());
+    // Cut the wire permit before waiting on a stalled editor or file lock.
+    if matches!(r.action, Arm { enable: false } | Sandbox { enable: true }) {
+        a.live.stop();
+    }
+    let _files = (!matches!(r.action, Arm { enable: false } | Sandbox { enable: true }))
+        .then(|| a.files.lock().unwrap());
     let mut d = a.desk.lock().unwrap();
-    if matches!(r.action, Arm { enable: false }) {
+    d.sync_live(&a.live);
+    if d.shutting_down {
+        return Err(bad("Engine shutting down".into()));
+    }
+    if matches!(r.action, Arm { enable: false } | Sandbox { enable: true }) {
+        a.live.stop();
         a.media.stop_outputs();
         d.obs.select(None);
+        d.release_id += 1;
         d.armed = false
     } else if r.rev != d.rev {
         return Err((
             StatusCode::CONFLICT,
             "Show changed. Review and retry".into(),
         ));
+    }
+    if d.sandbox && matches!(r.action, Arm { enable: true } | Obs { index: Some(_) }) {
+        return Err(bad("Leave rehearsal lock before enabling output".into()));
+    }
+    if let BlindKeys { index, .. } = &r.action
+        && d.show.on_stage(*index, d.preview.as_deref())
+    {
+        return Err(bad("Release this timeline and its parents and end lighting preview before storing blind keys".into()));
     }
     // Editing only source automation doesn't change the scene's media clock.
     let controls_only = if let ObsTrack {
@@ -941,6 +1202,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     if let Some((ids, label)) = label_edit {
         d.show.label_fixtures(ids, label).map_err(bad)?;
         d.rev += 1;
+        a.live.publish(&mut d);
         d.last = format!("{user} · edited fixture labels");
         return Ok(Json(json!({"selection":selection,"rev":d.rev})));
     }
@@ -963,6 +1225,10 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 return Err(bad("Invalid seek time".into()));
             }
             selection = edit(&mut d.show, &r).map_err(bad)?;
+        }
+        Sandbox { enable } => {
+            d.sandbox = *enable;
+            d.status = "DMX off".into();
         }
         Obs { index } => {
             let name = index
@@ -1019,7 +1285,13 @@ fn apply(a: &App, r: Request, user: String) -> Api {
         Arm { enable } => {
             if *enable
                 && (a.network.dest == Destination::Disabled
-                    || d.show.patch.fixtures.values().all(Fixture::unassigned)
+                    || d.show.patch.fixtures.values().all(|f| {
+                        f.unassigned()
+                            || d.show
+                                .lighting
+                                .disabled
+                                .contains(&d.show.patch.output(f.universe))
+                    })
                     || (a.network.art
                         && d.show
                             .patch
@@ -1029,15 +1301,24 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             {
                 return Err(bad("Check destination, patch and universe limits".into()));
             }
+            if *enable && !d.armed {
+                d.epoch = d.rev + 1;
+                a.live.authorize(d.epoch);
+            }
             d.armed = *enable;
-            d.status = if *enable { "Starting" } else { "Sandbox" }.into();
+            d.status = if *enable { "Starting" } else { "DMX off" }.into();
         }
         Save { name } => {
             let p = storage::path(&a.directory, name).map_err(bad)?;
-            let show = d.show.clone();
+            let recovery = d.recovery;
+            let show = d.save_snapshot();
             drop(d);
-            storage::write(&p, &a.backup, &storage::snapshot(show), true).map_err(bad)?;
+            if recovery && p.try_exists().map_err(|e| bad(e.to_string()))? {
+                return Err(bad("Recovery mode requires a new filename".into()));
+            }
+            storage::write(&p, &a.backup, &show(), true).map_err(bad)?;
             d = a.desk.lock().unwrap();
+            d.recovery = false;
             d.name = name.clone();
             remember = true;
         }
@@ -1067,13 +1348,16 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                         .map_err(bad)?,
                 )
                 .map_err(bad)?,
-                _ => Show::default(),
+                _ => new_show(),
             };
             d = a.desk.lock().unwrap();
             d.obs.select(None);
+            a.live.stop();
+            d.release_id += 1;
             d.armed = false;
             a.media.stop_outputs();
-            d.status = "Sandbox".into();
+            d.status = "DMX off".into();
+            d.recovery = false;
             d.name = name.clone();
             d.show = s;
             selection.clear();
@@ -1098,7 +1382,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 .ok_or_else(|| bad("No more edits".into()))?
                 .clone();
             for t in &mut tracks {
-                t.playing = false
+                t.release(false)
             }
             let mut candidate = d.show.clone();
             candidate.timelines = tracks;
@@ -1113,7 +1397,12 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             }
         }
         _ => {
-            if d.armed && matches!(r.action, Map { .. } | Patch { .. } | EditPatch { .. }) {
+            if d.armed
+                && matches!(
+                    r.action,
+                    Lighting { .. } | Map { .. } | Patch { .. } | EditPatch { .. }
+                )
+            {
                 return Err(bad("Disarm before changing patch".into()));
             }
             let mut next = d.show.clone();
@@ -1156,6 +1445,8 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                     | EditTrack { .. }
                     | Brush { .. }
                     | ObsTrack { .. }
+                    | BlindKeys { .. }
+                    | ClipBatch { .. }
                     | Clip { .. }
                     | Media { .. }
                     | RemovePlayback { .. }
@@ -1187,12 +1478,20 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     }
     if matches!(
         r.action,
-        Arm { .. } | New { .. } | Open { .. } | Patch { .. } | EditPatch { .. } | Map { .. }
+        Sandbox { .. }
+            | Arm { .. }
+            | New { .. }
+            | Open { .. }
+            | Patch { .. }
+            | EditPatch { .. }
+            | Map { .. }
     ) {
         d.locate = None;
     }
-    if matches!(r.action, Arm { .. } | New { .. } | Open { .. })
-        || matches!(&r.action,Transport{mode,index,..} if mode=="stop" && d.preview.as_ref()==Some(&d.show.timelines[*index].name))
+    if matches!(
+        r.action,
+        Sandbox { .. } | Arm { .. } | New { .. } | Open { .. }
+    ) || matches!(&r.action,Transport{mode,index,..} if (mode=="stop" || mode=="release") && d.preview.as_ref()==Some(&d.show.timelines[*index].name))
         || d.preview
             .as_ref()
             .is_some_and(|name| !d.show.timelines.iter().any(|t| &t.name == name))
@@ -1223,11 +1522,25 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             _ => {}
         }
     }
+    // Explicit discontinuities must reach video even when the jump is
+    // smaller than the renderer's normal drift-correction threshold.
+    let jump = match &r.action {
+        Transport { index, mode, .. } => {
+            Some(*index) == d.show.main_index()
+                && matches!(mode.as_str(), "seek" | "goto" | "stop" | "next")
+        }
+        Timecode { .. } | MainClock { .. } | Open { .. } | New { .. } | Undo | Redo => true,
+        _ => false,
+    };
     d.cache = None;
     d.rev += 1;
+    if jump {
+        d.jump = d.rev;
+    }
     d.last = format!("{user} · edit {}", d.rev);
     let rev = d.rev;
     let name = d.name.clone();
+    a.live.publish(&mut d);
     drop(d);
     if remember {
         fs::write(a.directory.join("last"), name).map_err(|e| bad(e.to_string()))?
@@ -1296,23 +1609,105 @@ async fn action(State(a): State<Shared>, h: HeaderMap, Json(r): Json<Request>) -
         .await
         .unwrap()
 }
-fn engine(a: Shared, socket: UdpSocket) {
-    let cid = random_bytes();
+fn source_id(dir: &std::path::Path) -> std::io::Result<[u8; 16]> {
+    use std::io::Write;
+    let path = dir.join("controller.cid");
+    if !path.try_exists()? {
+        let mut id = random_bytes();
+        id[6] = id[6] & 15 | 64;
+        id[8] = id[8] & 63 | 128;
+        let mut file = fs::File::create_new(&path)?;
+        file.write_all(&id)?;
+        file.sync_all()?;
+    }
+    fs::read(path)?
+        .try_into()
+        .map_err(|_| std::io::Error::other("Invalid controller.cid"))
+}
+#[derive(Default)]
+struct Streams {
+    sequence: HashMap<u16, u8>,
+    active: HashMap<u16, [u8; 638]>,
+}
+impl Streams {
+    fn next(&mut self, u: u16) -> u8 {
+        let seq = self.sequence.entry(u).or_default();
+        *seq = seq.wrapping_add(1);
+        *seq
+    }
+    fn terminate(&mut self, mut send: impl FnMut(u16, &[u8; 638])) {
+        for (u, mut packet) in std::mem::take(&mut self.active) {
+            packet[112] = 0x40;
+            for _ in 0..3 {
+                packet[111] = self.next(u);
+                send(u, &packet);
+            }
+        }
+    }
+}
+fn engine(a: Shared, socket: UdpSocket, cid: [u8; 16], mut current: live::Program) {
+    let mut streams = Streams::default();
+    let mut last_pap = None::<Instant>;
+    let mut release_id = 0;
     let mut seq = 0u8;
     let mut last = Instant::now();
+    let mut deadline = last;
+    let mut finished = last;
     loop {
-        let mut d = a.desk.lock().unwrap();
         let now = Instant::now();
-        d.tick(now.duration_since(last));
+        a.live.receive(&mut current);
+        let d = &mut current.desk;
+        let late = now.saturating_duration_since(deadline);
+        // Split elapsed deadlines at the previous end of work. These are
+        // wall times, including any preemption within a phase.
+        let missed = d
+            .timing
+            .arrival(late, finished.saturating_duration_since(deadline));
+        let interval = now.duration_since(last);
+        let elapsed = now.saturating_duration_since(d.at);
+        d.tick(elapsed, interval);
+        d.at = now;
         last = now;
+        let exiting = a.live.exiting.load(std::sync::atomic::Ordering::Acquire);
+        if exiting || !a.live.permitted(d.epoch) {
+            d.armed = false
+        }
+        if release_id != d.release_id || !d.armed && !streams.active.is_empty() {
+            release_id = d.release_id;
+            last_pap = None;
+            streams.terminate(|u, p| {
+                let addr = a.network.dest.address(u).expect("active destination");
+                match socket.send_to(p, (addr, 5568)) {
+                    Ok(_) => d.frames += 1,
+                    Err(e) => d.status = format!("Termination universe {u}: {e}"),
+                }
+            });
+        }
+        if exiting {
+            return;
+        }
         if d.armed {
+            let begin = Instant::now();
             let frame = d.frame();
+            let encoded = Instant::now();
 
             seq = seq.wrapping_add(1);
             if a.network.art && seq == 0 {
                 seq = 1
             }
+            let refresh =
+                last_pap.is_none_or(|at| now.duration_since(at) >= Duration::from_millis(800));
+            if refresh {
+                last_pap = Some(now)
+            }
             for (&u, slots) in &frame.dmx {
+                if !a.live.permitted(d.epoch) {
+                    d.armed = false;
+                    break;
+                }
+                if d.show.lighting.disabled.contains(&u) {
+                    continue;
+                }
                 let Some(addr) = a.network.dest.address(u) else {
                     d.armed = false;
                     break;
@@ -1320,7 +1715,20 @@ fn engine(a: Shared, socket: UdpSocket) {
                 let sent = if a.network.art {
                     socket.send_to(&artnet(u, seq, slots), (addr, 6454))
                 } else {
-                    socket.send_to(&sacn(cid, u, seq, a.network.priority, slots), (addr, 5568))
+                    let priority = d.show.lighting.effective(u, a.network.priority);
+                    if refresh && let Some(pap) = d.show.lighting.pap.get(&u) {
+                        let mut packet = sacn(cid, u, streams.next(u), priority, pap);
+                        packet[125] = 0xdd;
+                        if let Err(err) = socket.send_to(&packet, (addr, 5568)) {
+                            d.status = format!("Priority universe {u}: {err}");
+                            d.armed = false;
+                            break;
+                        }
+                        d.frames += 1;
+                    }
+                    let packet = sacn(cid, u, streams.next(u), priority, slots);
+                    streams.active.insert(u, packet);
+                    socket.send_to(&packet, (addr, 5568))
                 };
                 if let Err(e) = sent {
                     d.status = e.to_string();
@@ -1332,13 +1740,81 @@ fn engine(a: Shared, socket: UdpSocket) {
                     d.status = "UDP sent".into();
                 }
             }
+            d.timing
+                .output(encoded.duration_since(begin), encoded.elapsed());
         }
-        drop(d);
-        thread::sleep(PERIOD.saturating_sub(now.elapsed()));
+        if !d.armed {
+            a.live.fault(d.epoch)
+        }
+        a.live.report(&current);
+        // Keep an absolute cadence. Skip elapsed deadlines instead of bursting.
+        deadline += PERIOD.mul_f64((missed + 1) as f64);
+        finished = Instant::now();
+        let timing = &mut current.desk.timing;
+        timing.max_work_ms = timing
+            .max_work_ms
+            .max(finished.duration_since(now).as_secs_f64() * 1000.);
+        thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    }
+}
+async fn shutdown_request(_app: Shared) {
+    #[cfg(unix)]
+    let other = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM")
+            .recv()
+            .await;
+    };
+    #[cfg(windows)]
+    let other = async {
+        tokio::signal::windows::ctrl_break()
+            .expect("Ctrl+Break")
+            .recv()
+            .await;
+    };
+    #[cfg(not(any(windows, unix)))]
+    let other = std::future::pending::<()>();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if std::env::args().any(|s| s == "--stdin-shutdown") {
+        thread::spawn(move || {
+            for line in std::io::stdin().lines().map_while(std::result::Result::ok) {
+                #[cfg(debug_assertions)]
+                if line.trim() == "test-stall"
+                    && _app.network.dest == Destination::Unicast(std::net::Ipv4Addr::LOCALHOST)
+                    && _app.network.interface.is_loopback()
+                    && _app.network.bind.starts_with("127.0.0.1:")
+                {
+                    let _guard = _app.desk.lock().unwrap();
+                    println!("desk locked");
+                    thread::sleep(Duration::from_millis(1200));
+                    println!("desk unlocked");
+                }
+                if line.trim() == "shutdown" {
+                    let _ = tx.send(());
+                    break;
+                }
+            }
+        });
+    }
+    tokio::select! {
+        _=tokio::signal::ctrl_c()=>{},
+        _=other=>{},
+        Ok(())=rx=>{},
     }
 }
 #[tokio::main]
 async fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(
+        args.first().and_then(|s| s.to_str()),
+        Some("--ion-patch" | "--ion-magic")
+    ) {
+        if let Err(e) = ion::run(&args) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--create-from-patch")) {
         let result = std::env::args_os()
             .nth(2)
@@ -1365,14 +1841,20 @@ async fn main() {
         &fs::read_to_string(directory.join("last")).unwrap_or_else(|_| "Untitled".into()),
     );
     let p = storage::path(&directory, &name).unwrap();
-    let mut show = if p.exists() {
-        storage::read(&p).unwrap_or_else(|e| {
-            eprintln!("Could not load {name}: {e}. Open backup manually.");
-            Show::default()
-        })
-    } else {
-        Show::default()
+    let autosave = storage::path(&directory.join("autosave"), &name).unwrap();
+    let loaded = match p.try_exists() {
+        Ok(true) => storage::read(&p),
+        Ok(false) if autosave.try_exists().unwrap_or(true) => {
+            Err("Missing primary with existing autosave".into())
+        }
+        Ok(false) => Ok(new_show()),
+        Err(e) => Err(e.to_string()),
     };
+    let recovery = loaded.is_err();
+    let mut show = loaded.unwrap_or_else(|e| {
+        eprintln!("Could not load {name}: {e}. Autosave suspended. Open backup manually.");
+        new_show()
+    });
     let mut users = HashMap::new();
     for user in ["operator", "viewer"] {
         let pass = setting(&user.to_uppercase(), "");
@@ -1401,28 +1883,40 @@ async fn main() {
         .await
         .unwrap_or_else(|e| panic!("Cannot listen on {}: {e}", network.bind));
     network.bind = listener.local_addr().unwrap().to_string();
-    let obs = obs::restore(&directory, &name, &mut show);
+    let mut obs = obs::restore(&directory, &name, &mut show);
+    obs.select(None);
+    let mut desk = Desk {
+        at: Instant::now(),
+        epoch: 0,
+        jump: 0,
+        show,
+        name,
+        rev: 1,
+        generation: 0,
+        cache: None,
+        revision_snapshot: None,
+        locate: None,
+        preview: None,
+        timing: Timing::default(),
+        recovery,
+        shutting_down: false,
+        sandbox: false,
+        armed: false,
+        release_id: 0,
+        obs,
+        status: "DMX off".into(),
+        frames: 0,
+        last: String::new(),
+        undo: vec![],
+        redo: vec![],
+    };
+    let initial = desk.program();
     let a = Arc::new(App {
         media: media::Library::new(&directory),
         checkpoint: Mutex::default(),
         files: Mutex::new(()),
-        desk: Mutex::new(Desk {
-            show,
-            name,
-            rev: 1,
-            generation: 0,
-            cache: None,
-            locate: None,
-            preview: None,
-            timing: Timing::default(),
-            armed: false,
-            obs,
-            status: "Sandbox".into(),
-            frames: 0,
-            last: String::new(),
-            undo: vec![],
-            redo: vec![],
-        }),
+        desk: Mutex::new(desk),
+        live: live::Bus::new(&initial),
         sessions: Mutex::new(HashMap::new()),
         users,
         directory,
@@ -1434,7 +1928,11 @@ async fn main() {
         listener.local_addr().unwrap()
     );
     let run = a.clone();
-    thread::spawn(move || engine(run, socket));
+    let cid = source_id(&a.directory).expect("Read or create controller identity");
+    let output = thread::Builder::new()
+        .name("lighting".into())
+        .spawn(move || engine(run, socket, cid, initial))
+        .expect("lighting thread");
     obs::start_checkpoints(a.clone());
     obs::start(a.clone());
     let auto = a.clone();
@@ -1442,11 +1940,12 @@ async fn main() {
         loop {
             thread::sleep(Duration::from_secs(60));
             let _files = auto.files.lock().unwrap();
-            let d = auto.desk.lock().unwrap();
-            if d.rev == 1 {
+            let mut d = auto.desk.lock().unwrap();
+            d.sync_live(&auto.live);
+            if d.rev == 1 || d.recovery {
                 continue;
             }
-            let show = d.show.clone();
+            let show = d.save_snapshot();
             let name = d.name.clone();
             drop(d);
             let dir = auto.directory.join("autosave");
@@ -1456,7 +1955,7 @@ async fn main() {
                     storage::write(
                         &storage::path(&dir, &name)?,
                         &dir.join("previous"),
-                        &storage::snapshot(show),
+                        &show(),
                         false,
                     )
                 })
@@ -1558,7 +2057,66 @@ async fn main() {
         .route("/obs/scenes", get(obs_scenes))
         .route("/obs/sources", post(obs_sources))
         .route("/resolve", post(resolve_selection))
+        .route("/fixtures", get(gdtf::library).post(gdtf::upload))
         .route("/action", post(action))
-        .with_state(a);
-    axum::serve(listener, app).await.unwrap();
+        .with_state(a.clone());
+    let run_on_exit = a.clone();
+    let server = axum::serve(listener, app).with_graceful_shutdown(async move {
+        shutdown_request(a.clone()).await;
+        a.live.shutdown();
+        {
+            let mut desk = a.desk.lock().unwrap();
+            desk.shutting_down = true;
+            desk.sandbox = true;
+            desk.armed = false;
+            desk.release_id += 1;
+            desk.obs.select(None);
+            a.media.stop_outputs();
+        }
+        // Keep serving signed stop responses during the final receiver polls.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    });
+    let result = server.await;
+    run_on_exit.live.shutdown();
+    // Also release on a listener error.
+    {
+        let mut desk = run_on_exit.desk.lock().unwrap();
+        desk.shutting_down = true;
+        desk.armed = false;
+    }
+    output.join().expect("Lighting worker failed");
+    result.unwrap();
+}
+#[test]
+fn stream_release_restores_lower_source() {
+    let mut streams = Streams::default();
+    streams.sequence.insert(1, 254);
+    let packet = sacn([1; 16], 1, streams.next(1), 105, &[99; 512]);
+    assert_eq!(streams.next(2), 1);
+    streams.active.insert(1, packet);
+    let mut sequences = vec![];
+    let mut winner = packet[108].max(100);
+    assert_eq!(winner, 105);
+    streams.terminate(|u, p| {
+        assert_eq!(u, 1);
+        assert_eq!(p[112], 0x40);
+        assert_eq!(&p[126..], &[99; 512]);
+        sequences.push(p[111]);
+        if p[112] & 0x40 != 0 && p[22..38] == packet[22..38] {
+            winner = 100
+        }
+    });
+    assert_eq!(sequences, [0, 1, 2]);
+    assert_eq!(winner, 100);
+    streams.terminate(|_, _| panic!("duplicate release"));
+}
+#[test]
+fn lighting_action_json() {
+    let action: Action = serde_json::from_value(
+        json!({"op":"lighting","settings":{"priority":105,"overrides":{"2":0},"disabled":[3]}}),
+    )
+    .unwrap();
+    assert!(
+        matches!(action,Action::Lighting{settings} if settings.effective(2,100)==0 && settings.disabled.contains(&3))
+    );
 }

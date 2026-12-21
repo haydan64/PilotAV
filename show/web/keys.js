@@ -21,6 +21,53 @@ function pasteRange(params, buffer, start) {
   }
   return out;
 }
+function editPoints(list, selected, change) {
+  const out = [];
+  for (const [i,point] of list.entries()) {
+    if (!selected.has(i)) out.push(point);
+    else if (change) {
+      const k = change(point);
+      if (!Number.isFinite(k.time) || k.time < 0 || !(k.value>=0 && k.value<=100))
+        throw Error("Key is outside the source or level range");
+      out.push(k);
+    }
+  }
+  out.sort((a,b) => a.time-b.time);
+  if (out.some((k,i) => i && k.time-out[i-1].time<1e-7))
+    throw Error("Keyframes would collide");
+  return out;
+}
+function changeRange(keys, from, to, delta) {
+  if (!(from >= 0 && to >= from)) throw Error("Check From and To");
+  const result = Object.create(null);
+  let touched = false;
+  for (const [name, list] of Object.entries(keys)) {
+    const next = [];
+    for (const k of list) {
+      if (k.time < from || k.time > to) next.push(k);
+      else {
+        touched = true;
+        if (delta !== null) next.push({ ...k, time: k.time + delta });
+      }
+    }
+    next.sort((a, b) => a.time - b.time);
+    if (next.some((k, i) => !Number.isFinite(k.time) || k.time < 0 ||
+        (i && k.time - next[i-1].time < 1e-7)))
+      throw Error("Keys would collide or move before source zero");
+    if (next.length) result[name] = next;
+  }
+  if (!touched) throw Error("No keys in range");
+  return result;
+}
+
+function placeSet(entries, at, tracks) {
+  const first = Math.min(...entries.map(([, clip]) => clip.start));
+  return entries.map(([i, clip, target]) => {
+    if (!tracks[i] || tracks[i].target !== target)
+      throw Error("Track targets changed. Copy the selection again");
+    return [i, { ...clip, start: at + (clip.start - first) }];
+  });
+}
 function oscillator(effect, hz, length) {
   if (!(hz > 0 && hz <= 20 && length > 0 && hz * length <= 256)) return null;
   const intensity = [];
@@ -34,7 +81,7 @@ function oscillator(effect, hz, length) {
   return { keys: { intensity }, length };
 }
 if (typeof module !== "undefined")
-  module.exports = { copyRange, pasteRange, oscillator };
+  module.exports = { editPoints, changeRange, placeSet, copyRange, pasteRange, oscillator };
 
 // Trimming reveals the original source again when pulled back out. Beyond
 // source zero, shift lighting keys together to hold the initial value.
@@ -249,3 +296,31 @@ function parameterGroups(names) {
   return rows;
 }
 if (typeof module !== "undefined") module.exports.parameterGroups = parameterGroups;
+
+function timebase(rate = "30") {
+  const nominal = Math.round(parseFloat(rate));
+  const fps = rate.includes(".") ? nominal * 1000 / 1001 : nominal;
+  const drop = rate.endsWith(" DF") ? nominal / 15 : 0;
+  return { nominal, fps, drop };
+}
+function frameLabel(frame, rate) {
+  const {nominal:n, drop:d} = timebase(rate);
+  if (d) {
+    const ten = n * 600 - 9 * d;
+    const extra = Math.max(0, Math.floor(((frame % ten) - d) / (n * 60 - d)));
+    frame += d * (9 * Math.floor(frame / ten) + extra);
+  }
+  const pad = x => String(x).padStart(2, "0");
+  return [Math.floor(frame / (n * 3600)), Math.floor(frame / (n * 60)) % 60,
+    Math.floor(frame / n) % 60].map(pad).join(":") + (d ? ";" : ":") + pad(frame % n);
+}
+function parseLabel(text, rate) {
+  const {nominal:n, drop:d} = timebase(rate);
+  if (!/^\d+:[0-5]\d:[0-5]\d[:;]\d{2}$/.test(text) || (!d && text.includes(";"))) return null;
+  const [h,m,s,f] = text.split(/[:;]/).map(Number);
+  if (f >= n || (m % 10 && !s && f < d)) return null;
+  const minutes = h * 60 + m;
+  const frame = (minutes * 60 + s) * n + f - d * (minutes - Math.floor(minutes / 10));
+  return Number.isSafeInteger(frame) ? frame : null;
+}
+if (typeof module !== "undefined") Object.assign(module.exports, {timebase, frameLabel, parseLabel});

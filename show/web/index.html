@@ -61,7 +61,7 @@
         <button id="file">Untitled</button>
         <nav></nav>
         <span class="space"></span><button id="releasePreview" hidden></button
-        ><button id="releaseLocate" hidden></button><b id="mode"></b
+        ><button id="releaseLocate" hidden></button><button id="rehearsal">Lock outputs</button><button id="releaseAll">Disarm all</button><b id="mode"></b
         ><button
           id="window"
           title="Pop out this workspace into a separate window"
@@ -129,6 +129,15 @@
                       required
                       title="Or enter a comma-separated slot list"
                   /></label>
+                  <label id="fixtureDrop">Import GDTF or JSON · drop files here
+                    <input type="file" id="definitionFile" accept=".gdtf,.json" multiple>
+                  </label>
+                  <output id="fixtureReport" role="status"></output>
+                  <label>Local manufacturer<select id="fixtureMaker"><option value="">All manufacturers</option></select></label>
+                  <label>Model<select id="fixtureModel"><option value="">Basic profile</option></select></label>
+                  <select id="definitionMode" aria-label="Fixture mode" hidden></select>
+                  <div id="fixtureMap" hidden></div>
+                  <button type="button" id="clearDefinition" hidden>Use basic profile</button>
                   <datalist id="profiles">
                     <option>Dimmer</option>
                     <option>RGB</option>
@@ -519,8 +528,13 @@
             ><button id="raise" title="Highest playback priority">Raise</button
             ><button id="master" title="Choose the main timecode timeline">
               Set main</button
-            ><button id="clock">00:00:00:00</button
-            ><button data-mode="stop">■</button
+            ><select id="clockRate" aria-label="Show timecode rate" title="Show timecode rate · Pause all timelines to change">
+              <option>23.976</option><option>24</option><option>25</option><option>29.97</option>
+              <option>29.97 DF</option><option selected>30</option><option>50</option>
+              <option>59.94</option><option>59.94 DF</option><option>60</option>
+            </select><button id="prevFrame" title="Previous main frame">−1f</button>
+            <button id="clock">00:00:00:00</button><button id="nextFrame" title="Next main frame">+1f</button
+            ><span id="transportState"></span><button data-mode="release">Release</button><button data-mode="stop">■</button
             ><button data-mode="play" class="primary">▶ Play</button
             ><button data-mode="pause">Ⅱ</button
             ><button
@@ -540,6 +554,8 @@
             ><button id="redo">Redo</button>
           </div>
           <div class="bar">
+            <button type="button" id="compactTracks" aria-pressed="false">Compact</button>
+            <input id="findTrack" type="search" placeholder="Filter tracks" aria-label="Filter lighting tracks" style="width:9em">
             <button id="addTrack" class="primary">+ Tracks…</button
             ><button
               id="selectionTrack"
@@ -684,7 +700,10 @@
                     min="0"
                     value="0"
                 /></label>
+                <button id="blindClip" type="button">Edit saved clip in blind…</button>
                 <h2>Local keyframes</h2>
+                <small>Graph · Ctrl/Cmd-click keys or Shift-drag a range. Copy, then hold Ctrl/Cmd over a curve and press V. Arrows nudge selected keys. Esc clears.</small>
+                <small id="clipNotice"></small>
                 <div id="keys"></div>
                 <button type="button" id="key">+ Keyframe</button
                 ><button class="primary" id="apply">Create clip</button>
@@ -694,6 +713,7 @@
                 ><button id="delete">Delete</button>
               </div>
               <div class="row">
+                <button id="moveSet" title="Move selected lighting clips together to the playhead">Move to playhead</button>
                 <button id="fresh">New clip</button
                 ><button id="split">Split at playhead</button>
               </div>
@@ -718,6 +738,10 @@
               <div class="row">
                 <button id="copyKeys">Copy keys</button
                 ><button id="pasteKeys">Paste at From</button>
+              </div>
+              <div class="row">
+                <input id="shiftBy" aria-label="Key shift in seconds" type="number" step="any" value="1" style="width:5em">
+                <button id="shiftKeys">Shift s</button><button id="deleteKeys">Delete range</button>
               </div>
               <div class="row">
                 <select id="effect">
@@ -808,7 +832,7 @@
         <section id="Output" hidden>
           <div class="bar">
             <b id="net"></b><span id="packets"></span><span class="space"></span
-            ><button id="arm">Enable output</button
+            ><button id="addressPriority">Address priorities</button><button id="lightingSettings">Universe settings</button><button id="arm">Enable output</button
             ><button id="safe">Disarm all</button>
           </div>
           <div class="bar">
@@ -1168,6 +1192,32 @@
         ><button id="save" class="primary">Save as</button
         ><button id="cancel">Cancel</button>
       </div>
+    </dialog>
+    <dialog id="blindTimeline">
+      <form id="blindTimelineForm">
+        <h2 id="blindClipTitle"></h2>
+        <p>Local draft only · Store after release · Reload discards draft</p>
+        <div class="pair">
+          <label>Parameter<select id="blindParam"></select></label>
+          <label>Timeline seconds<input type="number" id="blindAt" step="any" required></label>
+          <label>Level %<input type="number" id="blindLevel" step="any" min="0" max="100" required></label>
+          <label>Curve<select id="blindCurve"><option>Linear</option><option>Hold</option><option>Smooth</option></select></label>
+        </div>
+        <p id="blindReadout"></p>
+        <div class="row">
+          <button class="primary">Set draft key</button>
+          <button type="button" id="blindRemove">Remove key</button>
+          <button type="button" id="blindUndo">Undo</button>
+          <button type="button" id="blindRedo">Redo</button>
+        </div>
+        <div id="blindPoints" style="max-height:25vh;overflow:auto"></div>
+        <p id="blindFeedback" role="status"></p>
+        <div class="row">
+          <button type="button" id="blindStore">Store in show</button>
+          <button type="button" id="blindKeep">Keep draft</button>
+          <button type="button" id="blindDrop">Discard</button>
+        </div>
+      </form>
     </dialog>
     <dialog id="blind">
       <form id="blindEdit">

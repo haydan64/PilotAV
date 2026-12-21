@@ -11,7 +11,7 @@ async function launch(role, opts) {
     Object.entries(process.env).filter(([k]) => !k.startsWith("PILOTAV_")),
   );
   const p = spawn("target/debug/pilotav-" + role, [], {
-    env: { ...env, PILOTAV_NO_BROWSER: "1", ...opts },
+    env: { ...env, PILOTAV_NO_BROWSER: "1", PILOTAV_TEST_LOOPBACK:"1", PILOTAV_OBS_ADDR:"127.0.0.1:0", ...opts },
     windowsHide: true,
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -33,7 +33,7 @@ async function launch(role, opts) {
 }
 (async () => {
   const browser = await chromium.launch({
-    channel: "chrome",
+    channel: process.env.TEST_BROWSER || "chrome",
     headless: true,
     args: ["--mute-audio"],
   });
@@ -256,6 +256,7 @@ async function launch(role, opts) {
   } finally {
     await browser.close();
     for (const child of children) child.kill();
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:40,retryDelay:50});
   }
 })().catch((e) => {
   console.error(e);

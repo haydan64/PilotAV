@@ -19,7 +19,7 @@ fn main() -> io::Result<()> {
     source.read_exact(&mut footer)?;
     if &footer[24..] != TAG {
         return Err(io::Error::other(
-            "Build installer with python tools/package.py",
+            "Build installer with node tools/package.cjs",
         ));
     }
     let show = u64::from_le_bytes(footer[..8].try_into().unwrap());

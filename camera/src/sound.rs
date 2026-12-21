@@ -207,7 +207,7 @@ impl Speakers {
             let ptr = self.render.GetBuffer(self.frames)?;
             let samples =
                 std::slice::from_raw_parts_mut(ptr.cast::<f32>(), self.frames as usize * 2);
-            for (out, input) in samples.iter_mut().zip(self.buffer.chunks_exact(2)) {
+            for (out, input) in samples.iter_mut().zip(self.buffer.as_chunks::<2>().0) {
                 *out = i16::from_le_bytes([input[0], input[1]]) as f32 / 32768.;
             }
             self.render.ReleaseBuffer(self.frames, 0)?;

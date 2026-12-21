@@ -126,16 +126,31 @@ fn run(out: &Output, first: Bytes, rx: &mpsc::Receiver<Bytes>) -> Result<()> {
     } else if out.mode == "camera" {
         #[cfg(windows)]
         return Err("Use native camera worker".into());
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         {
-            cmd = Command::new(setting("PYTHON", "python"));
+            let device = setting("CAMERA_DEVICE", "");
+            if !device
+                .strip_prefix("/dev/video")
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Err(
+                    "Set PILOTAV_CAMERA_DEVICE to a dedicated /dev/videoN loopback device".into(),
+                );
+            }
+            cmd.args(["-pix_fmt", "yuyv422", "-f", "v4l2", &device]);
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            // Operator-supplied native bridge accepts width, height, fps and raw RGBA on stdin.
+            let bridge = setting("CAMERA_BRIDGE", "");
+            if bridge.is_empty() {
+                return Err("Configure PILOTAV_CAMERA_BRIDGE for virtual camera output".into());
+            }
+            cmd = Command::new(bridge);
             cmd.args([
-                "-u",
-                "-c",
-                include_str!("camera.py"),
-                &out.width.to_string(),
-                &out.height.to_string(),
-                &out.fps.to_string(),
+                out.width.to_string(),
+                out.height.to_string(),
+                out.fps.to_string(),
             ]);
         }
     } else {
@@ -204,7 +219,7 @@ fn omt(out: &Output, frames: impl Iterator<Item = Bytes>) -> Result<()> {
         let mut buf = vec![0; out.bytes()];
         for bytes in frames {
             buf.copy_from_slice(&bytes);
-            for pixel in buf.chunks_exact_mut(4) {
+            for pixel in buf.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2)
             }
             let mut frame = Frame {

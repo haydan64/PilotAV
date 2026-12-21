@@ -25,7 +25,7 @@ pub fn snapshot(mut s: Show) -> Show {
     s.manual.clear();
     s.calls.clear();
     for t in &mut s.timelines {
-        t.playing = false
+        t.release(false)
     }
     s
 }
@@ -69,7 +69,8 @@ fn history_ids(z: &ZipArchive<File>) -> Vec<u64> {
     let mut ids: Vec<u64> = z
         .file_names()
         .filter_map(|n| {
-            n.strip_prefix("history/")?
+            n.ok()?
+                .strip_prefix("history/")?
                 .strip_suffix(".json")?
                 .parse()
                 .ok()
@@ -136,9 +137,15 @@ pub fn create_from_patch(
         show.base.insert(id, f.home()?);
         show.patch.fixtures.insert(id, f);
     }
+    publish(path, &show, source)
+}
+pub fn publish(path: &Path, show: &Show, source: Option<&Path>) -> Result<()> {
+    if path.extension().is_none_or(|s| s != "pilotav") || path.try_exists().map_err(error)? {
+        return Err("Choose an unused .pilotav filename".into());
+    }
     show.validate()?;
     let staging = path.with_extension(format!("{}.tmp", crate::token()));
-    let result = write(&staging, &staging, &show, false).and_then(|_| {
+    let result = archive(&staging, show, source).and_then(|_| {
         // Atomic no-clobber publication, even if another writer won the race.
         fs::hard_link(&staging, path).map_err(error)
     });
@@ -148,28 +155,15 @@ pub fn create_from_patch(
     result
 }
 pub fn write(path: &Path, backup: &Path, show: &Show, history: bool) -> Result<()> {
+    show.validate()?;
     let previous = path.try_exists().map_err(error)?;
-    if previous && history {
+    if previous {
         read(path)
             .map_err(|e| format!("Existing show unreadable. Save under a different name. {e}"))?;
     }
     let tmp = path.with_extension("pilotav.tmp");
-    let mut z = ZipWriter::new(File::create(&tmp).map_err(error)?);
-    z.start_file(
-        "show.json",
-        SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
-    )
-    .map_err(error)?;
-    let bytes = serde_json::to_vec(&serde_json::json!({"version":1,"show":show})).map_err(error)?;
-    if bytes.len() > LIMIT as usize {
-        return Err("Show exceeds 64 MiB".into());
-    }
-    z.write_all(&bytes).map_err(error)?;
-    if previous && history {
-        save_history(path, &mut z)?;
-    }
-    z.finish().map_err(error)?.sync_all().map_err(error)?;
-    if previous && (history || read(path).is_ok()) {
+    archive(&tmp, show, (previous && history).then_some(path))?;
+    if previous {
         fs::create_dir_all(backup).map_err(error)?;
         let prev = backup.join(path.file_name().unwrap());
         let stage = prev.with_extension("bak.tmp");
@@ -183,6 +177,25 @@ pub fn write(path: &Path, backup: &Path, show: &Show, history: bool) -> Result<(
         fs::rename(stage, prev).map_err(error)?;
     }
     fs::rename(tmp, path).map_err(error)
+}
+fn archive(tmp: &Path, show: &Show, source: Option<&Path>) -> Result<()> {
+    let mut z = ZipWriter::new(File::create(tmp).map_err(error)?);
+    z.start_file(
+        "show.json",
+        SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+    )
+    .map_err(error)?;
+    let bytes = serde_json::to_vec(&serde_json::json!({"version":2,"show":show})).map_err(error)?;
+    if bytes.len() > LIMIT as usize {
+        return Err("Show exceeds 64 MiB".into());
+    }
+    z.write_all(&bytes).map_err(error)?;
+    if let Some(path) = source {
+        save_history(path, &mut z)?;
+    }
+    z.finish().map_err(error)?.sync_all().map_err(error)?;
+
+    Ok(())
 }
 const LIMIT: u64 = 64 * 1024 * 1024;
 fn decode(bytes: &[u8]) -> Result<Show> {
@@ -198,7 +211,10 @@ fn decode(bytes: &[u8]) -> Result<Show> {
             }
             s
         }
-        Some(1) => serde_json::from_value(doc["show"].take()).map_err(error)?,
+        Some(2) if !doc["show"]["lighting"].is_object() => {
+            return Err("Missing lighting settings".into());
+        }
+        Some(1 | 2) => serde_json::from_value(doc["show"].take()).map_err(error)?,
         _ => return Err("Unsupported show version".into()),
     };
     s.validate()?;
@@ -262,6 +278,7 @@ mod tests {
         let t = &read(&dir.join("history/Test.pilotav")).unwrap().timelines[0];
         assert_eq!(t.position, 11.);
         assert!(write(&p, &dir.join("history"), &s, true).is_err());
+        assert!(write(&p, &dir.join("history"), &s, false).is_err());
         assert_eq!(fs::read(&p).unwrap(), b"broken");
         assert!(!t.playing);
     }

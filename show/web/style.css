@@ -1962,3 +1962,19 @@ nav button {
 #effectGroup { max-width: 280px; }
 #effectNote { color: #abc6ce; font-size: 12px; }
 .fxEdit select { grid-column: span 2; }
+
+#roll.dense .lane.trackLane { height: 29px; }
+#roll.dense .trackLane > b { padding-block: 1px; }
+#roll.dense .trackLane > button[data-clip] { top: 2px; height: calc(100% - 4px); }
+#compactTracks[aria-pressed="true"] { color: var(--amber); border-color: currentColor; }
+#roll .sub circle.keySelected { fill: white; stroke: #4bd5ff; stroke-width: 3px; }
+#roll .sub .keyGhost { pointer-events: none; }
+#roll .sub .keyGhost rect { fill: #68d9ff38; stroke: #68d9ff; }
+#roll .sub .keyGhost circle { fill: #68d9ff; stroke: #101214; }
+
+#fixtureDrop { border:1px dashed #686970; padding:8px; }
+#fixtureDrop.over { border-color:var(--amber); background:#332a17; }
+#fixtureMap { max-height:240px;overflow:auto; font-size:12px; }
+#fixtureMap td { white-space:normal; overflow-wrap:anywhere; }
+#fixtureReport { white-space:pre-wrap; overflow-wrap:anywhere; display:block; max-height:140px; overflow:auto; color:var(--amber); }
+#patch select, #fixtureDrop input { width:100%; min-width:0; }

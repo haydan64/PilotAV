@@ -109,9 +109,55 @@ fn browser() -> Result<PathBuf> {
     }
     Err("Install Chrome, Edge or Chromium on this computer".into())
 }
-struct Window(Child);
+struct Window(
+    Child,
+    #[cfg(windows)] Option<std::os::windows::io::OwnedHandle>,
+);
+
+impl Window {
+    fn spawn(cmd: &mut Command) -> std::io::Result<Self> {
+        #[cfg(not(windows))]
+        return cmd.spawn().map(Self);
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+            use windows_sys::Win32::System::JobObjects::*;
+            // Each renderer has its own profile and process tree. Closing this
+            // private job releases descendants even if Playback crashes.
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: null arguments create an unnamed, non-inheritable job.
+            let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if raw.is_null() {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: this is the only owner of the newly created handle.
+            let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+            // SAFETY: the pointer and size refer to the same live limits object.
+            if unsafe {
+                SetInformationJobObject(
+                    raw,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    std::mem::size_of_val(&limits) as u32,
+                )
+            } == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let window = Self(cmd.spawn()?, Some(job));
+            // SAFETY: both handles remain owned by window during assignment.
+            if unsafe { AssignProcessToJobObject(raw, window.0.as_raw_handle()) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(window)
+        }
+    }
+}
 impl Drop for Window {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        drop(self.1.take());
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -288,5 +334,5 @@ fn launch(
     cmd.stdout(Stdio::null())
         .stderr(Stdio::null())
         .stdin(Stdio::null());
-    Ok(Some(Window(cmd.spawn()?)))
+    Ok(Some(Window::spawn(&mut cmd)?))
 }

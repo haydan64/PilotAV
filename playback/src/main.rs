@@ -52,6 +52,24 @@ struct Player {
     clock: Mutex<Option<(Instant, Value)>>,
 }
 type Shared = Arc<Player>;
+// Allow the existing one-second fade, then tear down native sinks even
+// when the renderer has stopped polling its local control endpoint.
+fn expire_output(v: &mut Value, age: Duration) -> bool {
+    if v["active"] != true || age.as_secs_f64() < v["config"]["grace"].as_f64().unwrap_or(3.) + 1. {
+        return false;
+    }
+    v["active"] = json!(false);
+    v["expired"] = json!(true);
+    true
+}
+#[test]
+fn output_expires_after_grace_and_fade() {
+    let mut v = json!({"active":true,"config":{"grace":0.25}});
+    assert!(!expire_output(&mut v, Duration::from_millis(1249)));
+    assert!(expire_output(&mut v, Duration::from_millis(1250)));
+    assert_eq!(v["active"], false);
+    assert!(!expire_output(&mut v, Duration::from_secs(10)));
+}
 fn random() -> String {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).expect("OS random");
@@ -97,6 +115,13 @@ impl Player {
         Ok(r.into_body())
     }
     async fn poll(&self) -> Result<()> {
+        let stopped = self.clock.lock().unwrap().as_ref().and_then(|(_, v)| {
+            if v["active"] == false {
+                v["stop"].as_u64()
+            } else {
+                None
+            }
+        });
         let report = {
             let mut manager = self.manager.lock().unwrap();
             let outputs = manager.telemetry();
@@ -104,7 +129,7 @@ impl Player {
                 .iter()
                 .find(|o| o["running"] == true)
                 .or(outputs.first());
-            json!({"id":self.id,"name":self.name,"boot":self.boot,"screens":manager.screens,"audio_devices":manager.audio_devices,"native_audio":cfg!(windows),"version":env!("CARGO_PKG_VERSION"),"transfer":*self.transfer.lock().unwrap(),"renderer":renderer,"outputs":outputs})
+            json!({"stopped":stopped,"id":self.id,"name":self.name,"boot":self.boot,"screens":manager.screens,"audio_devices":manager.audio_devices,"native_audio":cfg!(windows),"version":env!("CARGO_PKG_VERSION"),"transfer":*self.transfer.lock().unwrap(),"renderer":renderer,"outputs":outputs})
         };
         let now = Instant::now();
         let challenge = random();
@@ -121,6 +146,9 @@ impl Player {
             return Ok(());
         }
         let v = pair::verify(&self.secret, &challenge, envelope)?;
+        // Project the worker sample from the midpoint of this exchange.
+        // An old show server omits sample_age and retains midpoint behavior.
+        let midpoint = now + now.elapsed() / 2;
         if v["released"] == true {
             self.manager.lock().unwrap().apply(None, &self.root);
             self.local.reset()?;
@@ -140,11 +168,16 @@ impl Player {
             return Err("Invalid configuration from Show Engine".into());
         }
         let enabled = v["active"] == true;
-        self.manager
-            .lock()
-            .unwrap()
-            .apply(enabled.then_some(cfg), &self.root);
-        *self.clock.lock().unwrap() = Some((now + now.elapsed() / 2, v));
+        let age = v["sample_age"].as_f64().unwrap_or_default();
+        if enabled && !(0.0..=1.).contains(&age) {
+            return Err("Stale show clock".into());
+        }
+        let sampled = midpoint
+            .checked_sub(Duration::from_secs_f64(age.clamp(0., 1.)))
+            .unwrap_or(midpoint);
+        let mut manager = self.manager.lock().unwrap();
+        manager.apply(enabled.then_some(cfg), &self.root);
+        *self.clock.lock().unwrap() = Some((sampled, v));
         Ok(())
     }
     async fn cache(&self, hash: &str) -> Result<()> {
@@ -471,6 +504,19 @@ async fn run() -> Result<()> {
                 let mut manager = screens.manager.lock().unwrap();
                 manager.screens = list;
                 manager.audio_devices = devices;
+            }
+        }
+    });
+    let watchdog = p.clone();
+    tokio::spawn(async move {
+        loop {
+            sleep(Duration::from_millis(100)).await;
+            let mut manager = watchdog.manager.lock().unwrap();
+            let mut clock = watchdog.clock.lock().unwrap();
+            if let Some((at, v)) = clock.as_mut()
+                && expire_output(v, at.elapsed())
+            {
+                manager.apply(None, &watchdog.root);
             }
         }
     });

@@ -1,0 +1,231 @@
+const {isolated,stop,sleep,assert:a,fs,path}=require("./harness.cjs");
+const unicastOnly=process.argv.includes("--unicast-only");
+const isolatedMulticast=process.argv.includes("--isolated-multicast");
+a(!(unicastOnly && isolatedMulticast),"Conflicting transport options");
+const eq=a.deepEqual;
+const fill=(n,v)=>Array(n).fill(v);
+async function run(protocol,port,multicast=false){
+ await isolated(async({show,dir,receiver})=>{
+  if(unicastOnly)a.equal(multicast,false);
+  const udp=await receiver(port,multicast);
+  const options={PILOTAV_PROTOCOL:protocol,PILOTAV_INTERFACE:"127.0.0.1",PILOTAV_DEST:"127.0.0.1"};
+  if(multicast){
+    options.PILOTAV_DEST=undefined;
+    fs.writeFileSync(path.join(dir,"network.json"),JSON.stringify({interface:"127.0.0.1",subnet:"127.0.0.0/8",destination:"multicast"}));
+  }
+  let {p,api,edit,login}=await show(options);
+  const state=()=>api(), primary=protocol==="sacn"&&!multicast;
+  await api("state",undefined,401);
+  await login("viewer");
+  await api("files",undefined,403);
+  for(const [op,data] of [["arm",{enable:true}],["obs",{index:0}],["preview",{index:0}],["locate",{enable:true,id:21}],["labelFixtures",{ids:[21],label:"Blocked"}],["magic",{layout:{name:"Test",items:[]}}]])
+    await edit(op,{...data,status:403});
+  await api("obs/scenes",undefined,403);
+  await api("obs/sources",{scene:"Intro"},403);
+  await login();
+  await edit("patch",{first:21,count:8,fixture:{label:"Front",profile:"RGB",universe:1,address:1}});
+  await api("action",{rev:1,action:{op:"arm",enable:true}},409);
+  await edit("group",{id:1,members:"21 Thru 28"});
+  await edit("group",{id:2,members:"22 + 21",name:"Stage",create:true});
+  await edit("group",{id:2,members:"23",name:"Duplicate",create:true,status:400});
+  await edit("group",{id:2,members:"24 + 21 + 22",name:"Stage front",create:false});
+  await edit("group",{id:2,members:"999",name:"Invalid",create:false,status:400});
+  const resolve=async expression=>(await api("resolve",{expression,selection:[]})).ids;
+  eq(await resolve("Group 2"),[24,21,22]);
+  const command=line=>edit("command",{line}), arm=enable=>edit("arm",{enable});
+  await command("Group 1 At 75");
+  if(primary){
+    const before=await state(), locate=(id,enable)=>edit("locate",{id,enable});
+    await locate(21,true);
+    await edit("labelFixtures",{ids:[21],label:"Front"});
+    await sleep(300);
+    const flash=await state();
+    eq(flash.locating,21);eq(flash.dmx[1].slice(0,6),[255,255,255,191,191,191]);
+    eq(flash.show,before.show);a(!flash.armed);
+    await command("21 At 30");
+    for(const v of [0,255,0,255]){
+      const deadline=performance.now()+1200;
+      while(true){
+        const held=await state();
+        eq(held.locating,21);eq(held.dmx[1].slice(3,6),fill(3,191));
+        if(held.dmx[1].slice(0,3).every(x=>x===v))break;
+        a(performance.now()<deadline,"Locate stopped flashing");await sleep(50);
+      }
+    }
+    await locate(22,true);await locate(21,false);eq((await state()).locating,22);
+    await locate(22,false);eq((await state()).locating,null);
+    await locate(21,true);await arm(false);
+    const after=await state();eq(after.locating,null);eq(after.values[21].intensity,30);
+    await command("21 At 75");
+  }
+  await edit("command",{selection:[21],line:"Record 1"});
+  await command("Go 1");
+  await edit("blind",{number:1,id:21,values:{intensity:10,red:100,green:100,blue:100}});
+  eq((await state()).values[21].intensity,75);
+  await command("Go 1");eq((await state()).values[21].intensity,10);
+  await command("Group 1 At 75");
+  await edit("editPatch",{selection:[22,21],edit:{mode:"duplicate",first:40,universe:2,address:510,wrap:true}});
+  const patch=(await state()).show.patch.fixtures;
+  eq([patch[41].universe,patch[41].address],[3,1]);
+  await edit("editPatch",{selection:[41,21],edit:{mode:"remove"},status:400});
+  await edit("editPatch",{selection:[40,41],edit:{mode:"remove"}});
+  const tile={kind:"fixture",id:21,label:"",x:-12034.5,y:21000,w:80,h:48,color:"#123abc"};
+  const layout={name:"Rig",items:[tile,{...tile,kind:"colorPalette",id:1,levels:{21:{red:12.5,blue:100}}},{...tile,kind:"group",id:2},{...tile,kind:"groupFader",id:2}]};
+  await edit("magic",{layout});await edit("magic",{layout,status:400});
+  await edit("magic",{index:0,layout:{name:"Rig",items:[{...tile,id:999}]},status:400});
+  await edit("magicColor",{index:0,item:1,selection:[21,22]});
+  const manual=(await state()).show.manual;
+  eq(manual[21].red,12.5);a(!("red" in manual[22]));
+  await command("21 Set red 100");
+  await edit("magic",{layout:{name:"Other",items:[]}});await edit("magic",{index:1,layout:null});
+  await edit("parameter",{name:"intensity",value:75,selection:[21,22]});
+  await edit("parameter",{name:"tilt",value:45,selection:[21],status:400});
+  const e=(op,data={})=>edit(op,{index:0,...data});
+  const transport=(mode,data)=>e("transport",{mode,...data});
+  await edit("timeline",{name:"Act"});
+  eq((await state()).obs.timeline,null);
+  await e("obs",{status:400});await e("obsTrack",{track:{start:-1},status:400});
+  await api("obs/scenes",undefined,502);await api("obs/sources",{scene:"Intro"},502);
+  const key=(time,value,curve="Linear")=>({time,value,curve});
+  const source={container:"Intro",item:2,source:"Video",keys:{visible:[key(0,100,"Hold")],volume:[key(1,40,"Smooth")]}};
+  const scenes=[{start:8,scene:"Intro",sources:[source]},{start:16,scene:"Video"}];
+  for(const [param,v] of [["visible",23],["volume",110],["unknown",0]]){
+    const invalid={...source,keys:{[param]:[key(0,v,"Hold")]}};
+    await e("obsTrack",{track:{start:0,clips:[{start:0,scene:"Intro",sources:[invalid]}]},status:400});
+  }
+  for(const clips of [[...scenes].reverse(),[scenes[0],scenes[0]]])await e("obsTrack",{track:{start:2.5,clips},status:400});
+  await e("obsTrack",{track:{start:2.5,clips:scenes}});await e("obs");await e("obsTrack",{track:null});
+  eq((await state()).obs.timeline,null);await edit("undo");await e("obs");
+  await transport("play");await sleep(120);
+  const synced=await state();eq(synced.obs.timeline,"Act");a(!synced.armed&&synced.positions[0]>0);
+  await transport("stop");await arm(false);eq((await state()).obs.timeline,null);
+  eq(await resolve("23 + 21 Thru 22"),[23,21,22]);
+  const tracks=async()=>(await state()).show.timelines[0].tracks;
+  const add=(targets,data)=>e("tracks",{targets,obs:false,...data});
+  await add(["21","999"],{status:400});eq(await tracks(),[]);
+  await add(["23","21","22"]);eq((await tracks()).map(t=>t.target),["23","21","22"]);
+  await edit("undo");eq(await tracks(),[]);
+  await add(["Group 2","GROUP 02+21 - group 1+Group 2"]);await edit("undo");
+  await edit("group",{id:1,previous:2,create:false,members:"24 + 21 + 22",status:400});
+  eq((await state()).show.patch.groups[2],[24,21,22]);
+  await edit("group",{id:40,previous:2,create:false,members:"24 + 21 + 22"});await edit("redo");
+  const renamed=(await state()).show;
+  eq(renamed.timelines[0].tracks.map(t=>t.target),["Group 40","GROUP 40+21 - group 1+Group 40"]);
+  eq(renamed.magic[0].items.map(t=>t.id),[21,1,40,40]);eq(renamed.patch.group_names,{40:"Stage front"});
+  await edit("group",{id:2,previous:40,create:false,members:"Group 40"});await edit("undo");
+  await e("track",{target:"Group 1"});
+  await e("clip",{track:0,clip:{start:0,length:10,offset:0,keys:{intensity:[key(0,20),key(10,100,"Hold")]}}});
+  const tr=(mode,track=0,fields={},status=200)=>e("editTrack",{track,status,edit:{mode,...fields}});
+  const original=await tracks();
+  await transport("seek",{position:5});const baseline=await state();
+  await e("preview");const preview=await state();
+  a(preview.preview&&!preview.playing[0]);eq(preview.values[21].intensity,60);eq(preview.show,baseline.show);
+  await transport("seek",{position:2.5});eq((await state()).values[21].intensity,40);
+  await e("preview",{index:null});eq((await state()).dmx,baseline.dmx);
+  const markers=["Standby","Hold","End"].map((name,number)=>({name,number,time:[0,.15,3][number],pause:true,repeat:false}));
+  await e("markers",{markers});await e("markers",{markers:[markers[0],{...markers[1],number:0}],status:400});
+  await transport("goto",{cue:0});await sleep(350);
+  const held=await state();eq(held.transport[0],"Holding");a(!held.playing[0]);eq(held.positions[0],.15);
+  await transport("next");const resumed=await state();a(resumed.playing[0]&&resumed.positions[0]>=.15&&resumed.positions[0]<3);
+  await e("preview");await transport("stop");eq((await state()).preview,null);
+  await e("markers",{markers:[]});await add(["22","21"],{before:0});
+  eq((await tracks()).map(t=>t.target),["22","21","Group 1"]);
+  a((await state()).trackParams[0][0].includes("intensity"));
+  await tr("moveTo",2,{to:0});eq((await tracks())[0],original[0]);await tr("moveTo",0,{to:3},400);
+  await edit("undo");await edit("undo");eq(await tracks(),original);
+  const rev=(await state()).rev;
+  await tr("moveUp",0,{},400);await tr("delete",42,{},400);await tr("duplicate");eq(await tracks(),original.concat(original));
+  await api("action",{rev,action:{op:"editTrack",index:0,track:0,edit:{mode:"delete"}}},409);
+  await tr("retarget",1,{target:"21"});await tr("moveUp",1);eq((await tracks())[0].target,"21");
+  await tr("moveDown");await tr("clear",1);eq((await tracks())[1].clips,[]);eq((await tracks())[0],original[0]);
+  await edit("undo");eq((await tracks())[1].clips,original[0].clips);
+  await tr("delete",1);eq(await tracks(),original);await tr("delete");eq(await tracks(),[]);
+  await edit("undo");eq(await tracks(),original);await edit("redo");eq(await tracks(),[]);await edit("undo");
+  await edit("timeline",{name:"Intro"});await e("timecode",{index:1,frame:30,status:400});
+  await e("embed",{child:1,start:8,length:10});eq((await tracks()).at(-1).target,"@Intro");
+  await e("mainClock",{index:1,status:400});await edit("undo");await edit("undo");
+  await e("timecode",{frame:30});eq((await state()).positions[0],1);
+  await e("timecode",{frame:3600});await transport("play");await sleep(150);
+  const beyond=await state();a(beyond.playing[0]&&beyond.positions[0]>120);
+  await transport("pause");a(!(await state()).playing[0]);await e("timecode",{frame:0});
+  const stroke={start:1,length:2,offset:0,keys:{red:[key(0,0),key(3,100)]}};
+  await e("brush",{track:0,clip:stroke,spread:0,reverse:false});
+  const clips=(await tracks())[0].clips;
+  eq(clips.length,1);eq(Object.keys(clips[0].keys).sort(),["intensity","red"]);await edit("undo");
+  await e("brush",{track:0,clip:{...stroke,keys:{},effects:[{preset:"Sine",param:"red",frequency:1,high:100}]},spread:1,reverse:true});
+  const stagger=await tracks();eq(stagger.length,1);eq(stagger[0].target,"Group 1");
+  const fx=stagger[0].clips[0].effects[0];eq(fx.order,"Reverse");eq(fx.spread,360);await edit("undo");
+  if(multicast){
+    await edit("map",{logical:1,output:300});
+    const s=await state();eq(s.targets,{300:"239.255.1.44"});eq(s.interface,"127.0.0.1");eq(s.destination,"multicast");
+  }
+  eq((await state()).dmx[multicast?300:1].slice(0,24),fill(24,191));
+  await a.rejects(udp.packet(150),/UDP timeout/);
+  const conditional=s=>api("state",undefined,200,{"X-Show-Revision":String(s.rev),"X-Frame-Generation":String(s.generation)});
+  const snapshot=await state(),delta=await conditional(snapshot);
+  a(!("show" in delta||"values" in delta||"dmx" in delta));
+  await arm(true);a("show" in await conditional(snapshot));
+  const arrival=await udp.receive();
+  eq(arrival.source.address,"127.0.0.1");
+  if(multicast)eq(arrival.packet.readUInt16BE(113),300);
+  eq(arrival.packet.length,protocol==="sacn"?638:530);
+  eq(arrival.packet.subarray(-512,-488),Buffer.alloc(24,191));
+  const before=await state();
+  await edit("labelFixtures",{ids:[21,9999],label:"Invalid",status:400});eq((await state()).show,before.show);
+  await edit("editPatch",{selection:[21],edit:{mode:"label",label:"Live"}});
+  await edit("labelFixtures",{ids:[21,22],label:"Stage left"});
+  const labeled=await state();a(labeled.armed);eq(labeled.generation,before.generation);
+  eq(labeled.dmx,before.dmx);eq(labeled.values,before.values);
+  for(const channel of [21,22])before.show.patch.fixtures[channel].label="Stage left";
+  eq(labeled.show,before.show);
+  await edit("editPatch",{selection:[21],edit:{mode:"repatch",universe:2,address:1,wrap:false},status:400});
+  await arm(false);await transport("play");
+  const running=await state();await sleep(150);
+  const change=await conditional(running);a(!("show" in change)&&"values" in change);
+  a(change.positions[0]>running.positions[0]&&change.timing.ticks>running.timing.ticks);
+  await edit("save",{name:"First"});
+  const archive=fs.readFileSync(path.join(dir,"First.pilotav"));
+  const end=archive.lastIndexOf(Buffer.from("504b0506","hex"));
+  eq(archive.readUInt16LE(end+10),1);
+  const cd=archive.readUInt32LE(end+16);
+  eq(archive.toString("utf8",cd+46,cd+46+archive.readUInt16LE(cd+28)),"show.json");
+  // The engine writes stored entries. Verify the entire first member's CRC.
+  const start=30+archive.readUInt16LE(26)+archive.readUInt16LE(28);
+  eq(require("node:zlib").crc32(archive.subarray(start,start+archive.readUInt32LE(cd+24))),archive.readUInt32LE(cd+16));
+  await edit("new",{name:"Second"});
+  const open=version=>edit("open",{name:"First",backup:false,version});
+  await open();
+  const s=await state();
+  eq(s.show.patch.groups[2],[24,21,22]);eq(s.show.patch.group_names[2],"Stage front");
+  eq(s.show.patch.fixtures[21].label,"Stage left");eq(s.show.timelines[0].obs_track,{start:2.5,clips:scenes});
+  eq(s.obs.timeline,null);eq(s.show.magic.length,1);
+  const items=s.show.magic[0].items;
+  eq(items[0].x,-12034.5);eq(items[0].y,21000);eq(items[1].levels[21].red,12.5);
+  eq(s.playing,[false]);a(!s.armed&&s.show.timelines[0].position>0);
+  a(s.values[21].intensity>20&&s.values[21].intensity<75);
+  await command("21 At 99");await edit("save",{name:"First"});
+  const files=await api("files"), version=files.find(f=>f.source==="show").versions[0];
+  a(files.some(f=>f.source==="backup"));
+  await open(version);
+  const restored=await state();eq(restored.values,s.values);a(!restored.armed);
+  await open();eq((await state()).values[21].intensity,99);
+  if(primary){
+    async function restart(){
+      await stop(p);
+      ({p,api,edit,login}=await show(options));await login();return state();
+    }
+    await e("obsTrack",{track:{start:10}});await e("obs");
+    await transport("seek",{position:-1,status:400});await transport("seek",{position:112.875});
+    const r=await restart();
+    eq(r.obs.timeline,null);eq(r.positions,[112.875]);eq(r.playing,[false]);eq(r.show.timelines[0].obs_track,{start:10});a(!r.armed);
+    await e("obs",{index:null});eq((await restart()).obs.timeline,null);
+    await e("obs");await arm(false);eq((await restart()).obs.timeline,null);
+  }
+  await edit("logout");await api("state",undefined,401);
+  console.log(protocol,multicast?"multicast":"unicast","passed");
+ });
+}
+(async()=>{
+  await run("sacn",5568);await run("artnet",6454);
+  if(!unicastOnly && isolatedMulticast)await run("sacn",5568,true);
+})().catch(e=>{console.error(e);process.exitCode=1;});

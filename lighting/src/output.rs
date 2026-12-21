@@ -18,18 +18,56 @@ impl Patch {
             } else {
                 v["intensity"] / 100.
             };
+            let wide: BTreeSet<_> = slots
+                .iter()
+                .filter_map(|s| s.strip_suffix(".fine"))
+                .collect();
             for (i, &name) in slots.iter().enumerate() {
                 let param = name.strip_suffix(".fine").unwrap_or(name);
-                let scale = if matches!(param, "red" | "green" | "blue" | "white" | "amber" | "uv")
+                let scale = if matches!(
+                    definition::cell_attribute(param),
+                    "red"
+                        | "green"
+                        | "blue"
+                        | "white"
+                        | "amber"
+                        | "uv"
+                        | "lime"
+                        | "cyan"
+                        | "magenta"
+                        | "yellow"
+                        | "bluegreen"
+                        | "lightblue"
+                        | "warmwhite"
+                        | "coolwhite"
+                        | "mint"
+                        | "pink"
+                        | "orange"
+                ) {
+                    if let Some((cell, _)) = param.split_once('.')
+                        && definition::cell_attribute(param) != param
+                        && slots
+                            .iter()
+                            .any(|s| s.strip_suffix(".intensity") == Some(cell))
+                    {
+                        1.
+                    } else {
+                        master
+                    }
+                } else {
+                    1.
+                };
+                let scale = if param.ends_with(".intensity")
+                    && definition::cell_attribute(param) == "intensity"
                 {
                     master
                 } else {
-                    1.
+                    scale
                 };
                 let value = v[param] * scale / 100.;
                 frame[f.address as usize - 1 + i] = if name != param {
                     (value * 65535.).round() as u16 as u8
-                } else if slots.get(i + 1).is_some_and(|p| p.ends_with(".fine")) {
+                } else if wide.contains(param) {
                     ((value * 65535.).round() as u16 >> 8) as u8
                 } else {
                     (value * 255.).round() as u8

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "manufacturer": "Synthetic",
+  "model": "Wash",
+  "modes": [
+    {
+      "name": "RGB",
+      "footprint": 3,
+      "parameters": [
+        { "name": "red", "coarse": 1 },
+        { "name": "green", "coarse": 2 },
+        { "name": "blue", "coarse": 3 }
+      ]
+    },
+    {
+      "name": "RGB Pan",
+      "footprint": 5,
+      "parameters": [
+        { "name": "red", "coarse": 1 },
+        { "name": "green", "coarse": 2 },
+        { "name": "blue", "coarse": 3 },
+        { "name": "pan", "coarse": 4, "fine": 5, "initial": 25,
+          "ranges": [{"name":"Left","low":0,"high":32767},{"name":"Right","low":32768,"high":65535}] }
+      ]
+    }
+  ]
+}

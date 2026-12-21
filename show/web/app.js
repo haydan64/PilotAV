@@ -342,7 +342,23 @@ async function sync(force = false) {
   }
 }
 async function send(action, sheet = val("sheet") || "Main") {
-  if (!online || busy) return false;
+  if (!online) return false;
+  // A save or edit can take seconds. Safety requests are revision-independent
+  // on the server and must not clear the in-flight edit's busy flag.
+  if (busy) {
+    if (!((action.op === "arm" && action.enable === false) ||
+          (action.op === "sandbox" && action.enable === true))) return false;
+    try {
+      await api("action", { rev: state.rev, action });
+      tell("Release requested");
+      return true;
+    } catch (err) {
+      tell("Release unconfirmed. " + err.message, true);
+      return false;
+    } finally {
+      await sync(true);
+    }
+  }
   busy = true;
   const sentSelection = selection;
   let seekOnly = false;
@@ -526,17 +542,125 @@ function submit(id, fn) {
     fn(Object.fromEntries(new FormData(e.target)));
   };
 }
+let fixtureDefinition, importing = false, library = [];
+const definitionMode = $("definitionMode");
+function clearDefinition() {
+  fixtureDefinition = null;
+  $("definitionFile").value = "";
+  $("fixtureModel").value = "";
+  definitionMode.hidden = $("clearDefinition").hidden = $("fixtureMap").hidden = true;
+  $("patch").elements.profile.disabled = false;
+}
+function previewMode() {
+  const mode = fixtureDefinition?.modes[definitionMode.selectedIndex];
+  if (!mode) return;
+  $("fixtureMap").innerHTML = "<strong>" + esc(mode.footprint) + " DMX slots</strong>" +
+    statusTable(["Parameter", "Coarse / fine", "Home %", "Physical / ranges"],
+      mode.parameters.map(p=>[p.name,[p.coarse,p.fine].filter(Boolean).join(" / "),
+        p.initial == null ? "Profile" : Number(p.initial).toFixed(2),
+        [p.physical?.join(" … "),...(p.ranges||[]).map(r=>r.name+" "+r.low+"–"+r.high)].filter(Boolean).join(" · ")]));
+}
+function useDefinition(d) {
+  if (!Array.isArray(d.modes) || !d.modes.length || d.modes.length>64 ||
+      d.modes.some(m=>!Array.isArray(m.parameters))) throw Error("Invalid fixture modes");
+  fixtureDefinition=d;
+  definitionMode.replaceChildren(...d.modes.map(m=>
+    new Option(d.model+" / "+m.name+" ("+m.footprint+" slots)",m.name)));
+  definitionMode.hidden=$("clearDefinition").hidden=$("fixtureMap").hidden=false;
+  $("patch").elements.profile.disabled=true;
+  previewMode();
+}
+function showModels() {
+  const maker=val("fixtureMaker");
+  $("fixtureModel").replaceChildren(new Option("Basic profile",""),
+    ...library.filter(d=>!maker || maker===d.manufacturer)
+      .map(d=>new Option(d.manufacturer+" · "+d.model+" ("+d.modes+") · "+d.id.slice(0,6),d.id)));
+}
+async function refreshProfiles() {
+  library=(await api("fixtures")).sort((a,b)=>a.manufacturer.localeCompare(b.manufacturer)||a.model.localeCompare(b.model));
+  $("fixtureMaker").replaceChildren(new Option("All manufacturers",""),
+    ...[...new Set(library.map(d=>d.manufacturer))].map(s=>new Option(s,s)));
+  showModels();
+}
+$("addPatch").ontoggle=async()=>{
+  if ($("addPatch").open && !importing && !fixtureDefinition && state?.user==="operator")
+    try { await refreshProfiles(); } catch(e) { tell(e.message,true); }
+};
+$("fixtureMaker").onchange=()=>{clearDefinition();showModels();};
+$("fixtureModel").onchange=async()=>{
+  const id=val("fixtureModel");
+  clearDefinition();
+  if(!id) return;
+  $("fixtureModel").value=id;
+  importing=true;
+  try{
+    const d=await api("fixtures?id="+id);
+    if(val("fixtureModel")===id) useDefinition(d);
+  }catch(e){clearDefinition();tell(e.message,true);}
+  finally{importing=false;}
+};
+$("clearDefinition").onclick=clearDefinition;
+definitionMode.onchange=previewMode;
+async function importProfiles(files) {
+  if(importing || !files.length) return;
+  importing=true;
+  clearDefinition();
+  const report=[];
+  let chosen;
+  const controls=["definitionFile","fixtureMaker","fixtureModel","clearDefinition"];
+  for(const id of controls) $(id).disabled=true;
+  try{
+    for(const file of files) {
+      $("fixtureReport").textContent="Reading "+file.name;
+      try{
+        if(/\.gdtf$/i.test(file.name)){
+          if(file.size>32*1024*1024) throw Error("Archive exceeds 32 MiB");
+          const response=await fetch("/fixtures",{method:"POST",headers:{Authorization:token},
+            body:file,signal:AbortSignal.timeout(35000)});
+          if(!response.ok) throw Error(await response.text());
+          const result=await response.json();
+          chosen=result;
+          report.push(file.name+" · Library · "+result.definition.modes.length+" modes",...result.warnings);
+        }else if(/\.json$/i.test(file.name)){
+          if(file.size>512*1024) throw Error("Definition exceeds 512 KiB");
+          chosen={definition:JSON.parse(await file.text())};
+          report.push(file.name+" · JSON preview only");
+        }else throw Error("Expected GDTF or JSON");
+      }catch(e){report.push(file.name+" · "+e.message);}
+    }
+    if(chosen?.id) await refreshProfiles();
+    if(chosen){
+      $("fixtureModel").value=chosen.id||"";
+      useDefinition(chosen.definition);
+    }
+  }catch(e){clearDefinition();report.push(e.message);}
+  finally{
+    for(const id of controls) $(id).disabled=false;
+    $("fixtureReport").textContent=report.join("\n");
+    importing=false;
+  }
+}
+$("definitionFile").onchange=e=>importProfiles([...e.target.files]);
+for (const event of ["dragover","dragleave","drop"]) $("fixtureDrop").addEventListener(event,e=>{
+  e.preventDefault();
+  $("fixtureDrop").classList.toggle("over",event==="dragover");
+  if(event==="drop") importProfiles([...e.dataTransfer.files]);
+});
 submit("patch", async (p) => {
+  if (importing) return tell("Wait for the definition to load");
+  const definition = fixtureDefinition;
+  const mode = definition?.modes[definitionMode.selectedIndex];
   if (
     await send({
       op: "patch",
+      definition, mode: mode?.name,
       first: +p.first,
       count: +p.count,
       fixture: {
         label: p.label,
         address: +p.address,
         universe: +p.universe,
-        profile: p.profile,
+        profile: p.profile ?? "",
       },
     })
   ) {
@@ -545,7 +669,7 @@ submit("patch", async (p) => {
     fields.address.value =
       +p.address +
       p.count *
-        ({ Dimmer: 1, RGB: 3, RGBW: 4, IRGB: 4, Mover: 12 }[p.profile] ||
+        (mode?.footprint || { Dimmer: 1, RGB: 3, RGBW: 4, IRGB: 4, Mover: 12 }[p.profile] ||
           p.profile.split(",").length);
   }
 });
@@ -797,7 +921,13 @@ function draw(changed, frameChanged = true) {
       : "● OBS LIVE"
     : armed
       ? "● LIVE"
-      : "◆ SANDBOX";
+      : "DMX + OBS OFF";
+  $("rehearsal").textContent = state.sandbox ? "Unlock outputs" : "Lock outputs";
+  $("rehearsal").disabled = $("releaseAll").disabled = user !== "operator";
+  if (state.sandbox) $("mode").textContent = "REHEARSAL LOCK";
+  if (state.recovery) $("mode").textContent += " / RECOVERY - AUTOSAVE OFF";
+  if (state.pendingStops) $("mode").textContent += " / STOP UNCONFIRMED " + state.pendingStops;
+  if (state.playbackActive) $("mode").textContent += " / Playback " + state.playbackActive;
   const endPreview = $("releasePreview");
   endPreview.hidden = !state.preview;
   endPreview.disabled = user !== "operator";
@@ -810,7 +940,7 @@ function draw(changed, frameChanged = true) {
   if (state.locating)
     release.textContent =
       (release.disabled ? "Locating Ch " : "End Locate · Ch ") + state.locating;
-  $("mode").className = armed || obsActive ? "live" : "";
+  $("mode").className = armed || obsActive || state.playbackActive || state.pendingStops ? "live" : "";
   $("manage").disabled = armed || !selection.length || user !== "operator";
   updateSelectionLabels();
   $("last").textContent = user + " / " + state.last;
@@ -1020,13 +1150,19 @@ function draw(changed, frameChanged = true) {
       " · " +
       state.status;
     $("packets").textContent = state.frames + " packets sent";
-    $("arm").disabled = armed || !state.destination || user !== "operator";
+    $("addressPriority").hidden = state.protocol !== "sACN";
+    $("addressPriority").disabled = armed || user !== "operator";
+    $("lightingSettings").disabled = armed || user !== "operator";
+    $("arm").disabled = state.sandbox || armed || !state.destination || user !== "operator";
     if (!frameChanged) return;
     const html = Object.entries(state.dmx)
       .map(
         ([u, slots]) =>
           "<h2>Output universe " +
           u +
+          (state.lighting.disabled.includes(+u) ? " / DISABLED" :
+            state.protocol === "sACN" ? " / Priority " + (state.lighting.overrides[u] ?? state.priority) : " / Enabled") +
+          (state.protocol === "sACN" && state.lighting.pap?.[u] ? " / PAP enabled" : "") +
           (state.targets[u] ? " · " + esc(state.targets[u]) : "") +
           '</h2><div class="universe">' +
           slots
@@ -1036,6 +1172,7 @@ function draw(changed, frameChanged = true) {
                 [25 + v * 0.25, 25 + v * 0.38, 26 + v * 0.45] +
                 ')"><small>' +
                 (i + 1) +
+                (state.protocol === "sACN" && state.lighting.pap?.[u] ? " P" + state.lighting.pap[u][i] : "") +
                 "</small>" +
                 v +
                 "</div>",
@@ -1082,6 +1219,12 @@ function renderStatus() {
         ["Clock", "Internal · 25 ms target"],
         ["Engine cycles", timing.ticks],
         ["Last interval", timing.interval_ms.toFixed(2) + " ms"],
+        ["Peak tick lateness", timing.max_lateness_ms.toFixed(2) + " ms"],
+        ["Missed 25 ms periods", timing.missed_periods],
+        ["Missed before sleep / after work", timing.missed_in_work+" / "+(timing.missed_periods-timing.missed_in_work)],
+        ["Peak worker / wake delay", timing.max_work_ms.toFixed(2)+" / "+timing.max_wake_ms.toFixed(2)+" ms"],
+        ["Peak frame build / UDP", timing.max_eval_ms.toFixed(2)+" / "+timing.max_send_ms.toFixed(2)+" ms"],
+        ["Frame build / UDP ≥25 ms", timing.slow_eval+" / "+timing.slow_send],
         ["Longest interval", timing.longest_ms.toFixed(2) + " ms"],
         ["Intervals ≥ 50 ms", timing.late],
         ["Last edit", state.last || "—"],
@@ -1137,7 +1280,7 @@ function renderStatus() {
     const order = show.timelines.map((t, i) => [
       "Timeline " + (i + 1),
       t.name,
-      playing[i] ? "Playing" : "Paused",
+      state.transport[i],
       t.position.toFixed(3) + " s",
     ]);
     order.push([
@@ -1156,11 +1299,20 @@ function renderStatus() {
     $("inspected").textContent = values[id]
       ? "Ch " + id + " · " + show.patch.fixtures[id].label
       : "No patched channel";
+    const imported = show.patch.definitions?.[show.patch.fixtures[id]?.model];
+    const params = imported?.definition?.modes.find(m => m.name === imported.mode)?.parameters;
+    function rangeName(p,v) {
+      const attr = params?.find(a => a.name === p);
+      if (!attr) return "";
+      const level = Math.round(v*(attr.fine ? 65535 : 255)/100);
+      return attr.ranges?.find(r => r.low <= level && level <= r.high)?.name || "";
+    }
     $("ownership").innerHTML = statusTable(
-      ["Parameter", "Value", "Owner"],
+      ["Parameter", "Value", "Programmed range", "Owner"],
       Object.entries(values[id] || {}).map(([p, v]) => [
         p,
         v.toFixed(2) + "%",
+        rangeName(p,v),
         owners[id]?.[p] ?? "Base look",
       ]),
     );
@@ -1181,6 +1333,49 @@ $("follow").onclick = () => {
   $("inspectChannel").value = "";
   renderStatus();
 };
+$("addressPriority").onclick = () => {
+  const settings = structuredClone(state.lighting);
+  const raw = prompt("Mapped output universe (1-63999)");
+  if (raw === null) return;
+  const u = Number(raw);
+  if (!Number.isInteger(u) || u < 1 || u > 63999) return tell("Invalid universe");
+  const range = prompt("Address or range (1-512), or off to remove all address priorities", "1-512");
+  if (range === null) return;
+  settings.pap ??= {};
+  if (range === "off") delete settings.pap[u];
+  else {
+    const match = /^([0-9]+)(?:-([0-9]+))?$/.exec(range);
+    if (!match) return tell("Enter an address or range");
+    const start = Number(match[1]), end = Number(match[2] ?? match[1]);
+    if (start < 1 || start > end || end > 512) return tell("Use addresses 1-512");
+    const base = settings.overrides[u] ?? state.priority;
+    const value = prompt("Priority 0-200. Zero releases the address. New maps initialize other slots to " + base, String(base));
+    if (value === null) return;
+    if (!/^[0-9]+$/.test(value) || Number(value)>200) return tell("Use priority 0-200");
+    settings.pap[u] ??= Array(512).fill(base);
+    settings.pap[u].fill(Number(value), start-1, end);
+  }
+  send({op:"lighting", settings});
+};
+$("lightingSettings").onclick = () => {
+  const settings = structuredClone(state.lighting);
+  const id = prompt("Mapped output universe, or blank for show priority", "");
+  if (id === null) return;
+  const u = Number(id);
+  if (id && (!Number.isInteger(u) || u < 1 || u > 63999)) return tell("Invalid universe");
+  const value = prompt(id ? "Priority 0-200, blank to inherit, or off" : "Show priority 0-200",
+    id ? (settings.disabled.includes(u) ? "off" : settings.overrides[u] ?? "") : state.priority);
+  if (value === null) return;
+  if (id) {
+    settings.disabled = settings.disabled.filter(n => n !== u);
+    if (value === "off") settings.disabled.push(u);
+    else if (value === "") delete settings.overrides[u];
+    else settings.overrides[u] = Number(value);
+  } else settings.priority = Number(value);
+  if (!(id && ["off", ""].includes(value)) && (!/^\d+$/.test(value) || Number(value)>200))
+    return tell("Use priority 0-200");
+  send({op:"lighting", settings});
+};
 $("arm").onclick = async () => {
   const rev = state.rev;
   if (
@@ -1196,7 +1391,9 @@ $("arm").onclick = async () => {
   )
     send({ op: "arm", enable: true, rev });
 };
-$("safe").onclick = () => send({ op: "arm", enable: false });
+$("rehearsal").onclick = () => send({op:"sandbox", enable:!state.sandbox});
+$("releaseAll").onclick = $("safe").onclick = () => send({ op: "arm", enable: false });
+let multi = [], copiedSet = null;
 let selectedClip = null,
   clipboard = null,
   expanded = new Map();
@@ -1214,7 +1411,7 @@ async function toggleObs() {
     await ask(
       "Enable live OBS control for " +
         t.name +
-        "? This can switch Program and move visible media immediately, even with lighting disarmed. The link resumes after engine restarts until disabled.",
+        "? This can switch Program and move visible media immediately, even with lighting disarmed. Restarting the engine disables the link.",
     )
   ) {
     return send({ op: "obs", index: i, rev });
@@ -1288,6 +1485,9 @@ function addKey(param = "intensity", time = 0, value = 100, curve = "Linear") {
 $("key").onclick = () => addKey("intensity", num("length") + num("offset"), 0);
 let clipExtras = {};
 function loadClip(c, i, j) {
+  multi = [];
+  $("clipNotice").textContent = "Ctrl/Cmd-click clips to select together. Apply changes live.";
+
   $("onSheet").hidden = true;
   clipExtras = { transition: c.transition, effects: c.effects };
   $("effectInspector").replaceChildren();
@@ -1343,6 +1543,110 @@ function loadClip(c, i, j) {
     for (const k of keys) addKey(p, k.time, k.value, k.curve);
   $("apply").textContent = selectedClip ? "Update clip" : "Create clip";
 }
+// Keep blind data outside the live inspector, transport and show snapshots.
+// A release changes the revision, so recheck the exact source before storage.
+let blindDraft;
+function endBlindDraft() {
+  blindDraft = null;
+  $("blindTimeline").close();
+  $("blindClip").textContent = "Edit saved clip in blind…";
+}
+$("blindClip").onclick = () => {
+  if (!blindDraft) {
+    if (!selectedClip || selectedClip.rev !== state.rev || multi.length)
+      return tell("Select one saved lighting clip", true);
+    const {track,remove} = selectedClip;
+    const tr = current().tracks[track];
+    if (tr.target.startsWith("@")) return tell("Open the child timeline to edit keys", true);
+    const clip = tr.clips[remove];
+    blindDraft = {show:state.name, name:current().name, target:tr.target, track,
+      index:index(), clip:remove, original:structuredClone(clip), keys:structuredClone(clip.keys),
+      undo:[], redo:[]};
+    $("blindClip").textContent = "Resume blind draft…";
+    $("blindClipTitle").textContent = "BLIND · " + current().name + " · " + tr.target;
+    $("blindParam").replaceChildren(...trackParameters(track).map(p=>new Option(p,p)));
+    $("blindAt").min = clip.start;
+    $("blindAt").max = clip.start+clip.length;
+    $("blindAt").value = Math.max(clip.start,Math.min(clip.start+clip.length,current().position));
+    $("blindFeedback").textContent = "Key values before effects and transitions";
+  }
+  drawBlind();
+  $("blindTimeline").showModal();
+};
+function blindPoint() {
+  const {original,keys} = blindDraft;
+  const param = val("blindParam"), list = keys[param] || [];
+  const local = original.offset + num("blindAt") - original.start;
+  const n = list.findIndex(k=>Math.abs(k.time-local)<1e-7);
+  return {param,list,local,n};
+}
+function drawBlind() {
+  const d = blindDraft, {param,list,local,n} = blindPoint();
+  const value = list.length ? interpolate(list,local) : 0;
+  $("blindLevel").value = +value.toFixed(4);
+  $("blindCurve").value = list[n]?.curve || "Linear";
+  $("blindReadout").textContent = list.length ?
+    param + " · " + value.toFixed(2) + "% " + (n<0 ? "interpolated" : "at key") : "Uncontrolled";
+  $("blindUndo").disabled = !d.undo.length;
+  $("blindRedo").disabled = !d.redo.length;
+  $("blindRemove").disabled = n<0;
+  $("blindStore").disabled = !d.undo.length;
+  $("blindPoints").replaceChildren(...list.flatMap(k=>{
+    const at = d.original.start+(k.time-d.original.offset);
+    if (at<d.original.start || at>d.original.start+d.original.length) return [];
+    const b=document.createElement("button");
+    b.type="button";
+    b.textContent=at.toFixed(3)+" s · "+k.value+"% · "+k.curve;
+    b.onclick=()=>{ $("blindAt").value=at; drawBlind(); };
+    return [b];
+  }));
+}
+$("blindParam").onchange=$("blindAt").oninput=drawBlind;
+function changeBlind(remove) {
+  const d=blindDraft, {param,list,local,n}=blindPoint();
+  if (!param || (remove && n<0)) return;
+  const next=list.slice();
+  if(remove) next.splice(n,1);
+  else {
+    const k={time:n<0 ? Math.max(0,local) : list[n].time,
+      value:num("blindLevel"),curve:val("blindCurve")};
+    if(n<0) next.push(k); else next[n]=k;
+    next.sort((a,b)=>a.time-b.time);
+  }
+  d.undo.push(d.keys);
+  if(d.undo.length>40) d.undo.shift();
+  d.redo=[];
+  d.keys={...d.keys,[param]:next};
+  if(!next.length) delete d.keys[param];
+  drawBlind();
+  $("blindFeedback").textContent="Draft updated locally";
+}
+$("blindTimelineForm").onsubmit=e=>{ e.preventDefault(); changeBlind(false); };
+$("blindRemove").onclick=()=>changeBlind(true);
+for(const [id,from,to] of [["blindUndo","undo","redo"],["blindRedo","redo","undo"]])
+  $(id).onclick=()=>{
+    const d=blindDraft;
+    if(!d[from].length) return;
+    d[to].push(d.keys);
+    d.keys=d[from].pop();
+    drawBlind();
+  };
+$("blindKeep").onclick=()=>$("blindTimeline").close();
+$("blindDrop").onclick=endBlindDraft;
+$("blindStore").onclick=async ()=>{
+  const d=blindDraft, t=state.show.timelines[d.index], tr=t?.tracks[d.track];
+  if(d.show!==state.name || t?.name!==d.name || tr?.target!==d.target ||
+     JSON.stringify(tr.clips[d.clip])!==JSON.stringify(d.original)) {
+    $("blindFeedback").textContent="Original changed. Draft retained. Review before discarding.";
+    return;
+  }
+  const {index,track,clip,keys}=d;
+  if(await send({op:"blindKeys",index,track,clip,keys,rev:state.rev})) {
+    endBlindDraft();
+    resetClip();
+    renderTimeline(true);
+  } else $("blindFeedback").textContent=$("feedback").textContent;
+};
 function resetClip() {
   loadClip(
     {
@@ -1422,12 +1726,58 @@ async function put(clip, replace) {
 }
 submit("clip", () => put(draft(), !!selectedClip));
 $("copy").onclick = () => {
+  graphKeys.forget();
+  if (multi.length) {
+    if (selectedClip?.rev !== state.rev) return tell("Reselect after changes", true);
+    copiedSet = snapshotSet();
+    clipboard = null;
+    return tell(copiedSet.length + " clips copied. Paste at playhead");
+  }
+  copiedSet = null;
   clipboard = draft();
   tell("Clip copied");
 };
-$("paste").onclick = () =>
+function snapshotSet() {
+  return multi.map(([i,j]) => {
+    const tr = current().tracks[i];
+    return [i, tr.clips[j], tr.target];
+  });
+}
+async function batch(mode) {
+  if (!current() || (mode !== "paste" && selectedClip?.rev !== state.rev))
+    return tell("Reselect after changes", true);
+  const remove = mode === "paste" ? [] : multi;
+  try {
+    const insert = mode === "delete" ? [] :
+      placeSet(mode === "paste" ? copiedSet : snapshotSet(), current().position, current().tracks);
+    if (await editTime("clipBatch", { remove, insert })) {
+      resetClip();
+      renderTimeline(true);
+      tell("Clips updated together · Undo available");
+    }
+  } catch (e) { tell(e.message, true); }
+}
+$("paste").onclick = () => copiedSet ? batch("paste") :
   clipboard && put({ ...clipboard, start: num("start") }, false);
-$("delete").onclick = () => selectedClip && put(null, true);
+$("delete").onclick = () => multi.length ? batch("delete") : selectedClip && put(null, true);
+$("moveSet").onclick = () => {
+  if (!selectedClip) return tell("Select clips first", true);
+  if (!multi.length) multi = [[selectedClip.track, selectedClip.remove]];
+  return batch("move");
+};
+$("findTrack").oninput = () => renderTimeline(true);
+function reviseKeys(delta) {
+  if (selectedClip && selectedClip.rev !== state.rev) return tell("Reselect after changes", true);
+  if (!$("clip").reportValidity()) return;
+  try {
+    const c = draft();
+    c.keys = changeRange(c.keys, $("fromKey").valueAsNumber, $("toKey").valueAsNumber, delta);
+    loadClip(c, selectedClip?.track ?? num("track"), selectedClip?.remove);
+    tell("Draft only · Apply to commit or reselect to discard");
+  } catch (e) { tell(e.message, true); }
+}
+$("shiftKeys").onclick = () => reviseKeys($("shiftBy").valueAsNumber);
+$("deleteKeys").onclick = () => reviseKeys(null);
 $("zoom").oninput = $("labels").oninput = () => renderTimeline(true);
 function paint(c, z) {
   if (c.effects?.length) return "linear-gradient(115deg,#125466,#253b5e)";
@@ -1461,14 +1811,22 @@ function renderTimeline(changed) {
   const obs = state.obs,
     linked = !!t && obs.timeline === t.name;
   timelineCues.draw(t, changed);
+  for (const op of ["undo","redo"]) {
+    const n = state[op+"Count"] || 0;
+    $(op).disabled = !n || state.user !== "operator" || state.playing.some(Boolean);
+    $(op).title = state.playing.some(Boolean) ? "Stop timelines first" : n + " edits available";
+  }
   $("addTrack").disabled = !t || state.user !== "operator";
   const main = state.mainIndex === index();
-  $("clock").disabled = !main;
+  $("clock").disabled = !main || state.user !== "operator";
+  if (changed) $("clockRate").value = state.show.frame_rate || "30";
+  $("clockRate").disabled = !main || state.playing.some(Boolean) || state.user !== "operator";
+  $("prevFrame").disabled = $("nextFrame").disabled = $("clock").disabled || state.playing[index()];
   $("clock").title = main
-    ? "Go to timecode · 30 fps · Main clock continues past the last clip"
+    ? "Go to timecode · Main clock continues past the last clip"
     : "Private clock · Embedded copies follow their parent";
   $("master").disabled = main || !t || state.user !== "operator";
-  $("master").textContent = main ? "Main · 30 fps" : "Set main";
+  $("master").textContent = main ? "Main" : "Set main";
   $("embed").disabled = !t || state.user !== "operator";
   $("clock").textContent = main
     ? formatTimecode(p)
@@ -1476,6 +1834,7 @@ function renderTimeline(changed) {
       String(Math.floor(p / 60)).padStart(2, "0") +
       ":" +
       (p % 60).toFixed(3).padStart(6, "0");
+  $("transportState").textContent = state.transport[index()] || "";
   $("clock").style.color = state.playing[index()] ? "#a6ecc7" : "";
   if (!t) {
     drawWaveforms(null);
@@ -1638,6 +1997,8 @@ function renderTimeline(changed) {
       const label = fixture
         ? "Ch " + tr.target + (fixture.label ? " · " + fixture.label : "")
         : groupTrackLabel(tr.target);
+      if (!("#" + (i+1) + " " + label + " " + tr.target).toLowerCase()
+          .includes(val("findTrack").trim().toLowerCase())) return;
       html += lane(
         `<button class="grip" draggable="true" title="Drag to change priority" aria-label="Move track ${i + 1}">⠿</button>
         ${tr.target.startsWith("@") ? "" : `<button class="caret" aria-expanded="${expanded.has(i)}" aria-label="Parameters for ${esc(tr.target)}">${expanded.has(i) ? "▾" : "▸"}</button>`}
@@ -1646,7 +2007,9 @@ function renderTimeline(changed) {
         'data-tr="' + i + '"',
       );
       tr.clips.forEach((c, j) => {
-        const picked = selectedClip?.track === i && selectedClip.remove === j;
+        const picked = selectedClip?.rev === state.rev && (multi.length
+          ? multi.some(([a,b]) => a === i && b === j)
+          : selectedClip.track === i && selectedClip.remove === j);
         html +=
           '<button class="' +
           (picked ? "picked" : "") +
@@ -1906,6 +2269,169 @@ $("split").onclick = () => {
   );
 };
 let rangeBuffer;
+const graphKeys = installGraphSelection();
+$("compactTracks").onclick = () => {
+  const on = $("roll").classList.toggle("dense");
+  $("compactTracks").setAttribute("aria-pressed", String(on));
+};
+function installGraphSelection() {
+  const roll = $("roll");
+  let picked, dragging, buffer, hover;
+  const ghost = document.createElementNS("http://www.w3.org/2000/svg","g");
+  ghost.setAttribute("class","keyGhost");
+  function clear() {
+    picked = dragging = hover = null;
+    ghost.remove();
+    for (const el of all("#roll circle.keySelected")) el.classList.remove("keySelected");
+  }
+  function hit(e) {
+    const svg = e.target.closest(".sub[data-param] svg[data-clip]");
+    if (!svg || val("brushTool") !== "select" || busy || !current()) return;
+    const {tr,param} = svg.closest(".sub").dataset;
+    const track = +tr, j = +svg.dataset.clip, c = current().tracks[track].clips[j];
+    return {svg,param,track,j,c,rev:state.rev,index:index(),
+      local:c.offset + Math.max(0,Math.min(c.length,(e.clientX-svg.getBoundingClientRect().left)/num("zoom")))};
+  }
+  function valid(x) {
+    return x?.svg.isConnected && x.index === index() && state.rev === x.rev;
+  }
+  function paint() {
+    for (const point of picked.svg.querySelectorAll("circle[data-key]"))
+      point.classList.toggle("keySelected",picked.ids.has(+point.dataset.key));
+    tell(picked.ids.size + " keys · " + picked.param + " · ← → one frame · ↑ ↓ 1% · Shift ×10");
+  }
+  function range(a,b) {
+    const {c,param} = picked;
+    picked.ids = new Set();
+    (c.keys[param] || []).forEach((k,i)=>{
+      if (k.time >= Math.min(a,b)-1e-7 && k.time <= Math.max(a,b)+1e-7)
+        picked.ids.add(i);
+    });
+    paint();
+  }
+  function shade(x,at,length,points=[]) {
+    const z=num("zoom"), left=(at-x.c.offset)*z;
+    ghost.innerHTML = '<rect y="0" height="53" x="'+left+'" width="'+Math.max(2,length*z)+'"/>'+
+      points.map(k=>'<circle r="4" cx="'+(left+k.time*z)+'" cy="'+(48-.44*k.value)+'"/>').join("");
+    x.svg.append(ghost);
+  }
+  roll.addEventListener("pointerdown",e=>{
+    if (e.button!==0 || e.defaultPrevented) return;
+    const x=hit(e);
+    if (!x || !(e.shiftKey || e.ctrlKey || e.metaKey)) return clear();
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    ghost.remove();
+    hover=null;
+    if (!valid(picked) || picked.svg!==x.svg) {
+      clear();
+      picked={...x,ids:new Set()};
+    }
+    const n=e.target.dataset.key;
+    if(n!=null) {
+      const at=x.c.keys[x.param][+n].time;
+      if(e.shiftKey && picked.anchor!=null) range(picked.anchor,at);
+      else {
+        if(!picked.ids.delete(+n)) picked.ids.add(+n);
+        picked.anchor=at;
+        paint();
+      }
+    } else {
+      dragging={id:e.pointerId,from:x.local};
+      picked.anchor=x.local;
+      roll.setPointerCapture(e.pointerId);
+    }
+  },true);
+  roll.addEventListener("pointermove",e=>{
+    if (dragging && e.pointerId===dragging.id && valid(picked)) {
+      const at=picked.c.offset+Math.min(picked.c.length,Math.max(0,
+        (e.clientX-picked.svg.getBoundingClientRect().left)/num("zoom")));
+      range(dragging.from,at);
+      shade(picked,Math.min(at,dragging.from),Math.abs(at-dragging.from));
+      return;
+    }
+    ghost.remove();
+    hover=null;
+    if (!buffer || !(e.ctrlKey || e.metaKey)) return;
+    const x=hit(e);
+    if(!x || x.param!==buffer.param || x.local+buffer.length>x.c.offset+x.c.length) return;
+    hover=x;
+    shade(x,x.local,buffer.length,buffer.keys[x.param]);
+  });
+  roll.addEventListener("lostpointercapture",()=>{
+    if(dragging) { dragging=null; ghost.remove(); }
+  });
+  roll.addEventListener("pointerleave",()=>{hover=null;ghost.remove();});
+  roll.addEventListener("click",e=>{
+    if(hit(e) && (e.ctrlKey || e.metaKey || e.shiftKey)) e.stopImmediatePropagation();
+  },true);
+  document.addEventListener("keyup",e=>{
+    if(e.key==="Control" || e.key==="Meta") { hover=null;ghost.remove(); }
+  });
+  async function commit(x,keys,keep) {
+    if (state.user!=="operator") return;
+    if (!Object.keys(keys).length && !x.c.effects?.length)
+      return tell("Delete the clip to remove its last control",true);
+    clear();
+    if(await send({op:"clip",index:x.index,rev:x.rev,source:x.track,track:x.track,
+                   remove:x.j,clip:{...x.c,keys}})) {
+      if(index()!==x.index || state.rev!==x.rev+1) return;
+      const clip=current().tracks[x.track].clips[x.j];
+      loadClip(clip,x.track,x.j);
+      renderTimeline(true);
+      if(keep) {
+        const lane=all("#roll .sub[data-param]").find(el=>+el.dataset.tr===x.track && el.dataset.param===x.param);
+        const svg=lane?.querySelector('svg[data-clip="'+x.j+'"]');
+        if(svg) {
+          picked={...x,svg,rev:state.rev,c:clip,ids:keep,anchor:null};
+          paint();
+        }
+      }
+    }
+  }
+  function keyboard(e) {
+    if(e.key==="Escape") { clear();buffer=null;return false; }
+    const ctrl=e.ctrlKey||e.metaKey, key=e.key.toLowerCase();
+    if(ctrl && key==="v" && buffer) {
+      if(valid(hover)) commit(hover,pasteRange(hover.c.keys,buffer,hover.local));
+      else tell("Hold Ctrl/Cmd over a matching expanded parameter with room for the range",true);
+      return true;
+    }
+    if(!valid(picked) || !picked.ids.size) {
+      if(ctrl && key==="c") buffer=null;
+      return false;
+    }
+    const {ids,c,param}=picked, list=c.keys[param];
+    const points=list.filter((_,i)=>ids.has(i));
+    if(ctrl && key==="c") {
+      buffer={param,...copyRange({[param]:points},points[0].time,points.at(-1).time)};
+      tell(points.length+" keys copied · Ctrl/Cmd-hover over "+param+" to preview");
+      return true;
+    }
+    if(ctrl || (key!=="delete" && !key.startsWith("arrow"))) return false;
+    if(busy || e.repeat) return true;
+    try {
+      const step=e.shiftKey?10:1;
+      const dt=step*((key==="arrowright")-(key==="arrowleft"))/timebase(state.show.frame_rate).fps;
+      const dv=step*((key==="arrowup")-(key==="arrowdown"));
+      const moved=new Set();
+      const result=editPoints(list,ids,key==="delete"?null:k=>{
+        let time=k.time+dt;
+        if(time<c.offset-1e-7 || time>c.offset+c.length+1e-7) throw Error("Move stays inside the clip");
+        time=Math.max(c.offset,Math.min(time,c.offset+c.length));
+        moved.add(time);
+        return {...k,time,value:k.value+dv};
+      });
+      const keys={...c.keys,[param]:result};
+      if(!result.length) delete keys[param];
+      const keep=new Set();
+      result.forEach((k,i)=>{if(moved.has(k.time))keep.add(i);});
+      commit(picked,keys,keep.size?keep:null);
+    } catch(error) { tell(error.message,true); }
+    return true;
+  }
+  return {keyboard,clear,forget:()=>{clear();buffer=null;}};
+}
 $("copyKeys").onclick = () => {
   rangeBuffer = copyRange(draft().keys, num("fromKey"), num("toKey"));
   tell(rangeBuffer ? "Keyframes copied" : "No keys in range", !rangeBuffer);
@@ -2094,7 +2620,20 @@ $("roll").onclick = (e) => {
     if (!expanded.delete(i)) expanded.set(i, new Map());
   } else if (clip) {
     const j = +clip.dataset.clip;
-    loadClip(current().tracks[i].clips[j], i, j);
+    const next = (e.ctrlKey || e.metaKey) && selectedClip?.rev === state.rev
+      ? (multi.length ? [...multi] : [[selectedClip.track, selectedClip.remove]]) : [];
+    const found = next.findIndex(([a,b]) => a === i && b === j);
+    if (found < 0) next.push([i,j]);
+    else next.splice(found,1);
+    if (!next.length) resetClip();
+    else {
+      const [a,b] = next.at(-1);
+      loadClip(current().tracks[a].clips[b], a, b);
+      if (next.length > 1) {
+        multi = next;
+        $("clipNotice").textContent = next.length + " clips · Copy, Move and Delete affect all. Inspector edits last only.";
+      }
+    }
   } else {
     resetClip();
     $("track").value = i;
@@ -2115,6 +2654,7 @@ document.addEventListener("keydown", (e) => {
     $("newTracks").open ||
     $("msCreate").open ||
     $("patchDialog").open ||
+    $("blindTimeline").open ||
     $("blind").open ||
     $("question").open ||
     $("files").open ||
@@ -2126,9 +2666,10 @@ document.addEventListener("keydown", (e) => {
     $("cmd").focus();
   }
   if (view !== "Timeline") return;
+  if (graphKeys.keyboard(e)) { e.preventDefault(); return; }
   const op =
     e.ctrlKey || e.metaKey
-      ? { c: "copy", v: "paste", z: "undo", y: "redo" }[e.key.toLowerCase()]
+      ? { c: "copy", v: "paste", z: e.shiftKey ? "redo" : "undo", y: "redo" }[e.key.toLowerCase()]
       : e.key === "Delete"
         ? "delete"
         : null;
@@ -2645,6 +3186,8 @@ function openTimelineMenu(target, x, y) {
       section("Clip · " + clip.start.toFixed(2) + " s");
       item("Edit clip", selectClip);
       item("Copy clip", () => {
+        graphKeys.forget();
+        copiedSet = null;
         clipboard = { ...clip };
         tell("Clip copied");
       });
@@ -3111,7 +3654,7 @@ function installClipMove() {
   roll.addEventListener("pointerdown", (e) => {
     const button = e.target.closest("button[data-clip]");
     if (
-      !button ||
+      !button || e.ctrlKey || e.metaKey ||
       busy ||
       move ||
       e.defaultPrevented ||
@@ -3216,9 +3759,13 @@ function installLaneEditing() {
       tell("Cut · " + time.toFixed(2) + " s");
     } else {
       const origin = key == null ? null : clip.keys[param][key];
-      const time = origin
+      const raw = origin
         ? clip.start + origin.time - clip.offset + round(dx)
         : round(g.time + dx);
+      const time = snapTimeline(current(), raw, z, {
+        bypass: e.altKey || (origin && Math.abs(dx) < 0.001),
+        min: clip.start, max: clip.start + clip.length,
+      }).start;
       const value = Math.max(
         0,
         Math.min(
@@ -3699,28 +4246,30 @@ function clipDecorations(c, tr, z) {
   return text;
 }
 
-function formatTimecode(p) {
-  const frame = Math.floor(p * 30 + 1e-7);
-  return [
-    Math.floor(frame / 108000),
-    Math.floor(frame / 1800) % 60,
-    Math.floor(frame / 30) % 60,
-    frame % 30,
-  ]
-    .map((x) => String(x).padStart(2, "0"))
-    .join(":");
+function showFrame(seconds) {
+  return Math.floor(seconds*timebase(state.show.frame_rate).fps + 1e-7);
+}
+function formatTimecode(seconds) {
+  return frameLabel(showFrame(seconds),state.show.frame_rate);
+}
+$("clockRate").onchange = async () => {
+  if (!await send({op:"clockRate",rate:val("clockRate")}))
+    $("clockRate").value = state.show.frame_rate || "30";
+};
+for(const [id,delta] of [["prevFrame",-1],["nextFrame",1]]) {
+  $(id).onclick = () => {
+    if(!current() || state.playing[index()]) return;
+    editTime("timecode",{frame:Math.max(0,showFrame(current().position)+delta)});
+  };
 }
 $("clock").onclick = async () => {
-  const rev = state.rev;
-  const value = await ask(
-    "Main timecode · HH:MM:SS:FF at 30 fps",
-    formatTimecode(current().position),
-  );
-  if (value == null) return;
-  if (!/^\d+:[0-5]\d:[0-5]\d:[0-2]\d$/.test(value))
-    return tell("Use HH:MM:SS:FF at 30 fps", true);
-  const [h, m, s, f] = value.split(":").map(Number);
-  editTime("timecode", { rev, frame: ((h * 60 + m) * 60 + s) * 30 + f });
+  const rev=state.rev, rate=state.show.frame_rate || "30";
+  const value=await ask("Main timecode · "+frameLabel(0,rate)+" · "+rate+" fps",
+    formatTimecode(current().position));
+  if(value==null) return;
+  const frame=parseLabel(value,rate);
+  if(frame==null) return tell("Invalid or skipped frame label for "+rate+" fps",true);
+  editTime("timecode",{rev,frame});
 };
 $("master").onclick = () => editTime("mainClock");
 $("embed").onclick = () => {
@@ -4042,7 +4591,7 @@ async function refreshReceivers() {
         render = r.renderer || {};
       if (!d.claimed)
         return `<tr><td><strong>${esc(d.name)}</strong><br><small>${esc(d.id)}</small></td><td class="connected">Available</td><td>Program</td><td>Waiting for claim</td><td>—</td><td><button class="primary" data-claim="${d.handle}">Claim</button></td></tr>`;
-      const status = !d.report
+      const status = d.pendingStop ? "Stop unconfirmed" : !d.report
         ? "Offline"
         : !d.online
           ? "Offline"
@@ -4058,7 +4607,7 @@ async function refreshReceivers() {
  <td class="${d.online ? "connected" : ""}">${status}</td>
  <td>${esc(d.output)}${d.config.outputs.map((out, i) => `<small>${esc(out.name)} · ${esc(out.mode)} · ${!out.enabled ? "Disabled" : esc(r.outputs?.[i]?.error || (r.outputs?.[i]?.running ? "Live" : out.width + "×" + out.height))}</small>`).join("")}</td>
  <td>${d.online ? esc(render.error || r.transfer || "") : "—"}</td><td>${d.online ? frame : ""}</td>
- <td><button data-setup="${d.handle}">Configure</button><button class="primary" data-run="${d.handle}" ${!d.active && (!d.online || !r.boot) ? "disabled" : ""}>${d.active ? "Stop" : "Start"}</button><button data-remove="${d.handle}">Remove</button></td></tr>`;
+ <td><button data-setup="${d.handle}">Configure</button><button class="primary" data-run="${d.handle}" ${!d.active && (state.sandbox || !d.online || !r.boot) ? "disabled" : ""}>${d.active ? "Stop" : "Start"}</button><button data-remove="${d.handle}">Remove</button></td></tr>`;
     })
     .join("");
   const table = body
@@ -4111,7 +4660,7 @@ $("mediaDevices").onclick = async (e) => {
     )
       return;
     try {
-      await api("playback/link", { handle, run });
+      await api("playback/link", { handle, run, startTicket: device.startTicket });
       $("receiverStatus").textContent = "";
       await refreshReceivers();
     } catch (e) {

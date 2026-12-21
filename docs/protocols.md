@@ -8,7 +8,7 @@ MIDI, OSC, RDM and external timecode adapters require separate interoperability 
 1. Enable the WebSocket server in OBS Studio under Tools → WebSocket Server Settings. PilotAV uses [OBS WebSocket v5](https://github.com/obsproject/obs-websocket/blob/master/docs/generated/protocol.md#media-inputs) at `127.0.0.1:4455` by default. Set `PILOTAV_OBS_ADDR` to a numeric IP and port on the Show Engine to override it. Enable authentication and supply `PILOTAV_OBS_PASSWORD` in the engine process environment before starting it. Keep the password out of the show, browser and repository. The connection uses plain WebSocket, so restrict access to localhost or a trusted, isolated network.
 2. In OBS, put a seekable **Media Source** or **VLC Video Source** on Program. In PilotAV, select a timeline and choose **+ Tracks…**, select **OBS program** and click **Add**. Use **+ Scene** at the playhead or right-click a time on the OBS lane and choose **Add scene here**. Pick from the connected OBS scene collection and enter a start time in seconds. **Refresh** queries the [OBS scene list](https://github.com/obsproject/obs-websocket/blob/master/docs/generated/protocol.md#getscenelist) again. Click a clip to edit, drag to move, or right-click to delete. Save the show to retain the clips. Scene names must still exist in OBS. Check **OBS** in the lane header and confirm only when ready to affect Program. The engine immediately aligns enabled sources, including those in enabled groups and nested scenes. Shared sources move everywhere they are used. Audio-only files loaded through these same source types may also follow. Preview-only items, browser players, captures and media without a positive reported duration are skipped.
 3. Click or drag the time ruler to seek. With scene clips, the last clip at or before the playhead selects Program and sets the media clock. At 10.5 seconds, a clip starting at 8 seconds seeks to 2.5 seconds. Each clip lasts until the next, including repeats of the same scene. Before the first clip PilotAV waits without switching Program. Seeking back before the first clip resets media from the last controlled scene when it is still on Program. An empty track is silent. Embedded scenes use the child clip’s local time. **Play** runs OBS at its configured speed (use 100%). **Pause** holds the current time. **Stop** pauses and returns to zero. Shorter videos hold near their final frame. The longest available source can extend the timeline.
-4. Unchecking **OBS** releases control and leaves playback as-is. To reset videos first, press **Stop** and wait for OBS to follow. **Disarm all**, disabling OBS, removing the track or opening or creating a show clears restart recovery. If linked at shutdown, the engine reconnects on startup with the matching show and timeline paused at the last position. It keeps the OBS track and cursor locally in `obs-resume.json`, updated on edits and every 250 ms during playback. Save the show and timeline first. Lighting starts disarmed. Closing the browser leaves the engine running. OBS control works independently of lighting output.
+4. Unchecking **OBS** releases control and leaves playback as-is. To reset videos first, press **Stop** and wait for OBS to follow. **Disarm all**, disabling OBS, removing the track or opening or creating a show clears restart recovery. If linked at shutdown, the engine restores the matching playhead on startup. Re-enable OBS explicitly. It keeps the OBS track and cursor locally in `obs-resume.json`, updated on edits and every 250 ms during playback. Save the show and timeline first. Lighting starts disarmed. Closing the browser leaves the engine running. OBS control works independently of lighting output.
 
 ### OBS source automation
 
@@ -51,9 +51,26 @@ From another AV PC use `Test-NetConnection -ComputerName <web-IP> -Port <web-por
 
 ## Commissioning
 
-1. Start with PILOTAV_DEST set to off. Confirm sandbox and check the patch and raw slots. Custom profiles take ordered comma-separated lowercase names such as intensity,red,green,blue,pan,pan.fine. Fine bytes immediately follow the coarse slot. Test dimmers before multi-attribute fixtures.
-2. Run python tools/smoke.py with the debug build. Both protocols are exercised over IPv4 loopback only.
+1. Start with PILOTAV_DEST set to off. Confirm sandbox and check the patch and raw slots. Custom profiles take ordered comma-separated lowercase names such as intensity,red,green,blue,pan,pan.fine. A fine slot references its matching coarse parameter by name and may be non-adjacent. Test dimmers before multi-attribute fixtures.
+2. Run node tools/smoke.cjs --unicast-only with the debug build. Both protocols are exercised over IPv4 loopback only.
 3. For a supervised test on an isolated network, set PILOTAV_INTERFACE to the local lighting address. Set PILOTAV_DEST to multicast for sACN groups or to a receiver IPv4 address for unicast. Set PILOTAV_PROTOCOL to sacn or artnet and restart. Verify addresses, protocol, slot order, output universe mapping, receiver loss behavior and starting look. Use a safe receiver configuration and keep physical overrides available.
-4. Enable output in Output and confirm the destination. Verify the receiver independently. Disarm stops sends. It does not send a blackout or stream termination sequence. Opening a show also disarms output.
+4. Enable output in Output and confirm the destination. Verify the receiver independently. Disarm queues three termination packets per active sACN universe on the next engine tick. Art-Net stops immediately. Neither sends a blackout. Disarm and verify release before exiting the process. Opening a show also disarms output.
 
-The implementation sends full 512-slot frames over sACN multicast, sACN unicast or Art-Net unicast. Art-Net writes the mapped number directly to the 15-bit Port-Address. Check numbering on receivers that label port zero as universe one. There is no ArtPoll, sACN synchronization, discovery, persistent source CID or hardware certification.
+The implementation sends full 512-slot frames over sACN multicast, sACN unicast or Art-Net unicast. Art-Net writes the mapped number directly to the 15-bit Port-Address. Check numbering on receivers that label port zero as universe one. There is no ArtPoll, sACN synchronization, discovery or hardware certification. Keep controller.cid in the data directory across upgrades. Never clone it to another controller.
+
+## Optional per-address priority
+
+In Output choose Address priorities while disarmed. Enter a mapped universe and an inclusive range such as 1-12. The first edit copies the current universe priority into all 512 slots. The resulting map is independent of later universe priority edits. Use off to delete it. Zero relinquishes the address on supporting receivers. The level packet still contains every address and the configured universe priority. Verify fallback behavior on receivers that ignore PAP or lose the extension packets.
+
+PilotAV sends the [ETC per-address priority extension](https://etclabs.github.io/sACNDocs/head/per_address_priority.html) with start code 0xDD before the first level and approximately every 800 ms. Stream termination uses three level packets. Leave PAP off for complete universe ownership. Art-Net ignores these maps.
+
+## Controlled shutdown
+
+Use Ctrl+C, Ctrl+Break on Windows or SIGTERM on Unix. Supervisors may start
+pilotav-show with --stdin-shutdown and write a line containing shutdown.
+The engine rejects new show actions, disables OBS control, withdraws remote
+playback authorizations and terminates active sACN streams before leaving.
+It serves stop responses for one second before draining HTTP connections.
+UDP delivery and prompt receipt by disconnected players cannot be guaranteed.
+Forced termination and power loss bypass cleanup. Art-Net has no equivalent
+termination flag. Save edits before exit.

@@ -34,12 +34,13 @@ for (let i=44;i<wav.length;i+=4) {
     const ws = new (require("ws").WebSocketServer)({server, path:"/pcm"});
     ws.on("connection", client => client.on("message", packet => {arrivals.push(Date.now()); packets.push(packet)}));
     let frames = 0;
-    let start = Date.now();
+    let start;
     let playing = true;
 
     server.on("request", (req, res) => {
       const path = req.url;
       if (path === "/") {
+        start=Date.now();
         res.setHeader("Content-Type","text/html");
         return res.end(fs.readFileSync("playback/web/index.html","utf8") + `
           <script>
@@ -87,7 +88,7 @@ for (let i=44;i<wav.length;i+=4) {
     const exe = process.env.CHROME || (process.platform === "win32"
       ? path.join(process.env.ProgramFiles,"Google/Chrome/Application/chrome.exe")
       : "google-chrome");
-    browser = spawn(exe, ["--headless=new","--mute-audio","--no-first-run",
+    browser = spawn(exe, ["--headless=new","--remote-debugging-port=0","--mute-audio","--no-first-run",
       "--autoplay-policy=no-user-gesture-required","--user-data-dir="+profile,
       "http://127.0.0.1:"+server.address().port+"/"],{windowsHide:true,stdio:"ignore"});
     for (let i=0;i<80 && !stall;i++) await sleep(100);
@@ -108,11 +109,18 @@ for (let i=44;i<wav.length;i+=4) {
     assert.ok(packets.at(-1).every(v=>v===0),"Pause should silence the microphone");
     console.log(rate, "Hz stereo mix, volume and pause passed");
   } finally {
-    if (browser && browser.exitCode === null) {
-      browser.kill();
-      await new Promise(r=>browser.once("exit",r));
+    // Edge can relaunch under another PID. Close the disposable browser itself.
+    const portFile=path.join(profile,"DevToolsActivePort");
+    if(fs.existsSync(portFile)){
+      const [port,endpoint]=fs.readFileSync(portFile,"utf8").trim().split(/\r?\n/);
+      const control=new (require("ws"))("ws://127.0.0.1:"+port+endpoint);
+      control.on("error",()=>control.terminate());
+      control.once("open",()=>control.send(JSON.stringify({id:1,method:"Browser.close"})));
+      await Promise.race([new Promise(r=>control.once("close",r)),sleep(4000,undefined,{ref:false})]);
+      control.terminate();
     }
+    if(browser && browser.exitCode===null)browser.kill();
     server.close();
-    fs.rmSync(profile,{recursive:true,force:true,maxRetries:5});
+    await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:20,retryDelay:50});
   }
 })().catch(e=>{console.error(e);process.exitCode=1;});

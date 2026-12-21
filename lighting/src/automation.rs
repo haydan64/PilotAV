@@ -505,14 +505,82 @@ pub struct Timeline {
     pub position: f64,
     #[serde(skip)]
     pub playing: bool,
+    #[serde(skip)]
+    pub resting: Resting,
     pub tracks: Vec<Track>,
     pub markers: Vec<Marker>,
 }
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub enum Resting {
+    #[default]
+    Released,
+    Holding,
+    Stopped,
+}
 impl Timeline {
+    pub fn pause(&mut self) {
+        if self.playing {
+            self.playing = false;
+            self.resting = Resting::Holding;
+        }
+    }
+    pub fn release(&mut self, rewind: bool) {
+        self.playing = false;
+        self.resting = if rewind {
+            self.position = 0.;
+            Resting::Stopped
+        } else {
+            Resting::Released
+        };
+    }
+    pub fn state(&self) -> &'static str {
+        if self.playing {
+            return "Playing";
+        }
+        match self.resting {
+            Resting::Holding => "Holding",
+            Resting::Stopped => "Stopped",
+            Resting::Released => "Released",
+        }
+    }
     pub fn media_clips(&self) -> impl Iterator<Item = &MediaClip> {
         self.media
             .iter()
             .chain(self.playback.iter().flat_map(|track| &track.clips))
+    }
+    fn end_with_media(&self, media_end: f64) -> f64 {
+        self.tracks
+            .iter()
+            .filter_map(|t| t.clips.last())
+            .map(Clip::end)
+            .chain(self.media_clips().map(|c| c.start + c.length))
+            .fold(media_end, f64::max)
+            .max(self.markers.last().map_or(0., |m| m.time))
+    }
+    /// Limit a remote renderer's clock extrapolation to the next hold or
+    /// loop. Position comes from the worker, not the programming snapshot.
+    pub fn projection_boundary(&self, position: f64) -> Option<(f64, Option<f64>)> {
+        let mut i = self.markers.partition_point(|m| m.time <= position);
+        loop {
+            let next = self.markers.get(i);
+            if i > 0 && self.markers[i - 1].repeat {
+                let start = self.markers[i - 1].time;
+                let end = match next {
+                    Some(m) => m.time,
+                    None if self.obs_track.is_none() => self.end_with_media(0.),
+                    // OBS duration is local runtime information.
+                    None => return None,
+                };
+                if end > start && position < end {
+                    return Some((end, Some(start)));
+                }
+            }
+            let m = next?;
+            if m.pause {
+                return Some((m.time, None));
+            }
+            i += 1;
+        }
     }
     pub fn advance(&mut self, dt: f64, next: bool) {
         self.advance_to(dt, next, 0., self.master);
@@ -527,23 +595,17 @@ impl Timeline {
             }
             if let Some(m) = self.markers.get(i) {
                 self.position = m.time;
+                self.resting = Resting::Holding;
                 self.playing = !m.pause
             } else {
-                self.playing = false
+                self.pause()
             }
             return;
         }
         if !self.playing {
             return;
         }
-        let end = self
-            .tracks
-            .iter()
-            .filter_map(|t| t.clips.last())
-            .map(Clip::end)
-            .chain(self.media_clips().map(|c| c.start + c.length))
-            .fold(media_end, f64::max)
-            .max(self.markers.last().map_or(0., |m| m.time));
+        let end = self.end_with_media(media_end);
         // A delayed tick can cross several non-stopping markers.
         let target = self.position + dt;
         for i in i..=self.markers.len() {
@@ -563,7 +625,11 @@ impl Timeline {
                 break;
             } else if i == self.markers.len() || self.markers[i].pause {
                 self.position = boundary;
-                self.playing = false;
+                if i == self.markers.len() {
+                    self.release(false)
+                } else {
+                    self.pause()
+                }
                 break;
             }
         }
@@ -584,8 +650,56 @@ pub struct Call {
     pub from: Look,
     pub cue: Cue,
 }
+/// Label numbering is handled by the console. Frames on the wire are always
+/// contiguous ordinals, including when a drop-frame label skips numbers.
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum FrameRate {
+    #[serde(rename = "23.976")]
+    FilmNtsc,
+    #[serde(rename = "24")]
+    Film,
+    #[serde(rename = "25")]
+    Pal,
+    #[serde(rename = "29.97")]
+    Ntsc,
+    #[serde(rename = "29.97 DF")]
+    NtscDrop,
+    #[default]
+    #[serde(rename = "30")]
+    Thirty,
+    #[serde(rename = "50")]
+    Fifty,
+    #[serde(rename = "59.94")]
+    DoubleNtsc,
+    #[serde(rename = "59.94 DF")]
+    DoubleNtscDrop,
+    #[serde(rename = "60")]
+    Sixty,
+}
+impl FrameRate {
+    fn is_default(&self) -> bool {
+        *self == Self::Thirty
+    }
+    pub fn seconds(self, frame: u64) -> f64 {
+        let (num, den) = match self {
+            Self::FilmNtsc => (24000, 1001),
+            Self::Film => (24, 1),
+            Self::Pal => (25, 1),
+            Self::Ntsc | Self::NtscDrop => (30000, 1001),
+            Self::Thirty => (30, 1),
+            Self::Fifty => (50, 1),
+            Self::DoubleNtsc | Self::DoubleNtscDrop => (60000, 1001),
+            Self::Sixty => (60, 1),
+        };
+        frame as f64 * f64::from(den) / f64::from(num)
+    }
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Show {
+    #[serde(default, skip_serializing_if = "FrameRate::is_default")]
+    pub frame_rate: FrameRate,
+    #[serde(default)]
+    pub lighting: LightingSettings,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub effect_presets: Map<u32, EffectPreset>,
     pub patch: Patch,
@@ -598,10 +712,47 @@ pub struct Show {
     #[serde(skip)]
     pub calls: Vec<Call>,
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LightingSettings {
+    pub priority: Option<u8>,
+    pub overrides: Map<u16, u8>,
+    pub disabled: BTreeSet<u16>,
+    #[serde(skip_serializing_if = "Map::is_empty")]
+    pub pap: Map<u16, Vec<u8>>,
+}
+impl LightingSettings {
+    pub fn effective(&self, universe: u16, fallback: u8) -> u8 {
+        self.overrides
+            .get(&universe)
+            .copied()
+            .or(self.priority)
+            .unwrap_or(fallback)
+    }
+}
 pub type Owners = Map<u32, Map<String, String>>;
 impl Show {
     pub fn validate(&self) -> Result<()> {
         self.patch.validate()?;
+        let settings = &self.lighting;
+        if settings.priority.is_some_and(|v| v > 200)
+            || settings.overrides.values().any(|v| *v > 200)
+            || settings
+                .overrides
+                .keys()
+                .chain(&settings.disabled)
+                .chain(settings.pap.keys())
+                .any(|u| !(1..=63999).contains(u))
+        {
+            return Err("Use output universes 1-63999 and priorities 0-200".into());
+        }
+        if settings
+            .pap
+            .values()
+            .any(|slots| slots.len() != 512 || slots.iter().any(|v| *v > 200))
+        {
+            return Err("Per-address priority requires 512 values in 0-200".into());
+        }
         for (&id, preset) in &self.effect_presets {
             if id == 0
                 || preset.name.trim().is_empty()
@@ -842,8 +993,23 @@ impl Show {
                 }
                 continue;
             }
-            let Ok(ids) = self.patch.select(&tr.target, &[]) else {
-                continue;
+            // The patch validator already proved group members are unique
+            // and patched. Borrow their pick order on the common group path.
+            let resolved;
+            let group = tr.target.split_once(' ').and_then(|(prefix, number)| {
+                if !prefix.eq_ignore_ascii_case("group") {
+                    return None;
+                }
+                self.patch.groups.get(&number.parse::<u32>().ok()?)
+            });
+            let ids = if let Some(members) = group {
+                members
+            } else {
+                let Ok(selected) = self.patch.select(&tr.target, &[]) else {
+                    continue;
+                };
+                resolved = selected;
+                &resolved
             };
             let sample = |member| {
                 let mut values = c.values(local, member, ids.len(), &self.effect_presets);
@@ -929,18 +1095,15 @@ impl Show {
                     .insert(p.clone(), "Manual".into());
             }
         }
-        for t in self
-            .timelines
-            .iter()
-            .rev()
-            .filter(|t| t.playing || Some(t.name.as_str()) == preview)
-        {
+        for t in self.timelines.iter().rev().filter(|t| {
+            t.playing || t.resting == Resting::Holding || Some(t.name.as_str()) == preview
+        }) {
             self.visit(t, t.position, 0, &mut |id, p, value, weight| {
                 if let Some(x) = v.get_mut(&id).and_then(|f| f.get_mut(p)) {
                     *x += (value - *x) * weight;
                     owners.entry(id).or_default().insert(
                         p.into(),
-                        if t.playing {
+                        if t.playing || t.resting == Resting::Holding {
                             t.name.clone()
                         } else {
                             format!("Preview · {}", t.name)
@@ -950,6 +1113,36 @@ impl Show {
             });
         }
         (v, owners)
+    }
+    /// A parent can reach the edited clip on a later tick. Treat its entire
+    /// nested graph as live even while the playhead is outside the embed.
+    pub fn on_stage(&self, index: usize, preview: Option<&str>) -> bool {
+        let Some(target) = self.timelines.get(index) else {
+            return true;
+        };
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<_> = self
+            .timelines
+            .iter()
+            .filter(|t| {
+                t.playing || t.resting == Resting::Holding || Some(t.name.as_str()) == preview
+            })
+            .collect();
+        while let Some(t) = pending.pop() {
+            if t.name == target.name {
+                return true;
+            }
+            if seen.insert(&t.name) {
+                for tr in &t.tracks {
+                    if let Some(name) = tr.target.strip_prefix('@')
+                        && let Some(child) = self.timelines.iter().find(|x| x.name == name)
+                    {
+                        pending.push(child);
+                    }
+                }
+            }
+        }
+        false
     }
     pub fn main_index(&self) -> Option<usize> {
         self.timelines.iter().position(|t| t.master).or_else(|| {
@@ -1158,7 +1351,11 @@ impl Show {
     }
     pub fn apply_manual(&mut self, changes: Look) -> Result<()> {
         let mut controlled = BTreeSet::new();
-        for t in self.timelines.iter().filter(|t| t.playing) {
+        for t in self
+            .timelines
+            .iter()
+            .filter(|t| t.playing || t.resting == Resting::Holding)
+        {
             self.visit(t, t.position, 0, &mut |id, p, _, _| {
                 controlled.insert((id, p.to_string()));
             });

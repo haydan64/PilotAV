@@ -1,4 +1,19 @@
 use pilotav_lighting::{automation::*, *};
+#[test]
+fn ordered_group_selection_remove_and_readd() {
+    let mut s = rig();
+    s.patch.groups.insert(1, vec![24, 22, 21, 23]);
+    assert_eq!(
+        s.patch
+            .select("Group 1 + 21 - 21 Thru 22 + 22 + 21", &[])
+            .unwrap(),
+        [24, 23, 22, 21]
+    );
+    assert_eq!(
+        s.patch.select("- Group 1 + 24", &[21, 22, 25]).unwrap(),
+        [25, 24]
+    );
+}
 fn rig() -> Show {
     let mut s = Show::default();
     s.patch
@@ -231,6 +246,8 @@ fn master_respects_holds_and_final_loop() {
         }],
         ..Default::default()
     };
+    assert_eq!(t.projection_boundary(0.), Some((2., None)));
+    assert_eq!(t.projection_boundary(2.), Some((5., Some(2.))));
     t.advance(10., false);
     assert!(!t.playing);
     assert_eq!(t.position, 2.);
@@ -271,6 +288,7 @@ fn marker_pause_loop_next() {
     t.advance(0., true);
     assert!(t.playing);
     assert_eq!(t.position, 1.);
+    assert_eq!(t.projection_boundary(1.), Some((4., Some(1.))));
     t.advance(3.5, false);
     assert_eq!(t.position, 1.5);
     t.advance(0., true);
@@ -706,4 +724,145 @@ fn library_edits_reach_all_clips_in_group_order() {
     assert_eq!(s.evaluate().0[&21]["red"], 32.);
     s.effect_presets.clear();
     assert!(s.validate().is_err());
+}
+#[test]
+fn paused_fade_retains_control_until_release() {
+    let mut s = rig();
+    s.timelines.push(Timeline {
+        name: "Fade".into(),
+        playing: true,
+        tracks: vec![Track {
+            target: "21".into(),
+            clips: vec![clip(0., 10., 100.)],
+        }],
+        ..Default::default()
+    });
+    s.tick(3.);
+    s.timelines[0].pause();
+    s.tick(2.);
+    assert_eq!(s.evaluate().0[&21]["intensity"], 70.);
+    assert_eq!(s.timelines[0].state(), "Holding");
+    assert!(s.command("21 full", &[], "A").is_err());
+    s.timelines[0].playing = true;
+    s.tick(1.);
+    assert_eq!(s.evaluate().0[&21]["intensity"], 60.);
+    s.timelines[0].release(false);
+    assert_eq!(s.timelines[0].position, 4.);
+    assert!(s.evaluate().1.is_empty());
+    s.timelines[0].release(true);
+    assert_eq!(s.timelines[0].position, 0.);
+    assert_eq!(s.timelines[0].state(), "Stopped");
+}
+#[test]
+fn mapped_priorities_are_bounded() {
+    let mut s = rig();
+    s.lighting.priority = Some(105);
+    s.lighting.overrides.insert(2, 0);
+    assert_eq!(s.lighting.effective(1, 100), 105);
+    assert_eq!(s.lighting.effective(2, 100), 0);
+    s.validate().unwrap();
+    s.lighting.pap.insert(1, vec![100; 511]);
+    assert!(s.validate().is_err());
+    s.lighting.pap.insert(1, vec![201; 512]);
+    assert!(s.validate().is_err());
+    s.lighting.pap.insert(1, vec![0; 512]);
+    s.validate().unwrap();
+    s.lighting.overrides.insert(2, 201);
+    assert!(s.validate().is_err());
+}
+
+#[test]
+fn blind_guard_follows_holds_previews_and_nested_tracks() {
+    let mut s = rig();
+    for name in ["Parent", "Middle", "Child", "Independent"] {
+        s.timelines.push(Timeline {
+            name: name.into(),
+            ..Default::default()
+        });
+    }
+    for (i, name) in ["Middle", "Child"].iter().enumerate() {
+        s.timelines[i].tracks.push(Track {
+            target: format!("@{name}"),
+            clips: vec![],
+        });
+    }
+    assert!(!s.on_stage(2, None));
+    assert!(s.on_stage(2, Some("Parent")));
+    s.timelines[0].playing = true;
+    assert!(s.on_stage(2, None));
+    assert!(!s.on_stage(3, None));
+    s.timelines[0].pause();
+    assert!(s.on_stage(2, None));
+    s.timelines[0].release(false);
+    assert!(!s.on_stage(2, None));
+}
+
+#[test]
+fn blind_changes_leave_called_and_later_snapshots_untouched() {
+    let mut s = rig();
+    s.command("21 At 80", &[], "A").unwrap();
+    s.record("A", 1, &[21], "First".into(), 1., 2.).unwrap();
+    s.record("A", 2, &[22], "Next".into(), 0., 0.).unwrap();
+    s.command("21 Out", &[], "A").unwrap();
+    s.go("A", 1).unwrap();
+    s.sheets
+        .get_mut("A")
+        .unwrap()
+        .get_mut(&1)
+        .unwrap()
+        .look
+        .get_mut(&21)
+        .unwrap()
+        .insert("intensity".into(), 0.);
+    s.tick(2.);
+    assert_eq!(s.evaluate().0[&21]["intensity"], 40.);
+    s.tick(1.);
+    assert_eq!(s.evaluate().0[&21]["intensity"], 80.);
+    s.go("A", 2).unwrap();
+    assert_eq!(s.evaluate().0[&21]["intensity"], 80.);
+    s.go("A", 1).unwrap();
+    s.tick(3.);
+    assert_eq!(s.evaluate().0[&21]["intensity"], 0.);
+}
+
+#[test]
+fn timeline_zero_wins_until_release_then_returns_to_fading_underlay() {
+    let mut s = rig();
+    for (name, level) in [("Blackout", 0.), ("Wash", 100.)] {
+        let mut c = clip(0., 10., level);
+        if name == "Wash" {
+            c.keys.insert(
+                "red".into(),
+                vec![Key {
+                    time: 0.,
+                    value: 42.,
+                    curve: Curve::Hold,
+                }],
+            );
+        }
+        s.timelines.push(Timeline {
+            name: name.into(),
+            playing: true,
+            tracks: vec![Track {
+                target: "21".into(),
+                clips: vec![c],
+            }],
+            ..Default::default()
+        });
+    }
+    s.validate().unwrap();
+    s.tick(2.);
+    s.timelines[0].pause();
+    s.tick(1.);
+    let (values, owners) = s.evaluate();
+    assert_eq!(values[&21]["intensity"], 0.);
+    assert_eq!(owners[&21]["intensity"], "Blackout");
+    assert_eq!(values[&21]["red"], 42.);
+    assert_eq!(owners[&21]["red"], "Wash");
+    s.timelines[0].release(false);
+    let (values, owners) = s.evaluate();
+    assert_eq!(values[&21]["intensity"], 70.);
+    assert_eq!(owners[&21]["intensity"], "Wash");
+    s.timelines[1].release(true);
+    assert!(s.evaluate().1.is_empty());
 }

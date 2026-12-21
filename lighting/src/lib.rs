@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap as Map, BTreeSet};
+pub mod definition;
 pub mod magic;
 pub mod output;
 pub mod patch_edit;
@@ -44,17 +45,18 @@ impl Fixture {
             s => s.split(',').collect(),
         };
         let mut seen = BTreeSet::new();
-        for (i, p) in slots.iter().enumerate() {
+        for p in &slots {
             if p.is_empty()
                 || !p
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.')
                 || !seen.insert(p)
-                || p.strip_suffix(".fine")
-                    .is_some_and(|base| i == 0 || base.ends_with(".fine") || slots[i - 1] != base)
+                || p.strip_suffix(".fine").is_some_and(|base| {
+                    base.is_empty() || base.ends_with(".fine") || !slots.contains(&base)
+                })
             {
                 return Err(
-                    "Invalid profile. Use unique lowercase parameter names and adjacent fine slots"
+                    "Invalid profile. Use unique lowercase parameter names and matching coarse slots"
                         .into(),
                 );
             }
@@ -128,6 +130,8 @@ impl Locate {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Patch {
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub definitions: Map<String, definition::Imported>,
     pub fixtures: Map<u32, Fixture>,
     pub groups: Map<u32, Vec<u32>>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -136,6 +140,19 @@ pub struct Patch {
 }
 impl Patch {
     pub fn validate(&self) -> Result<()> {
+        for (model, imported) in &self.definitions {
+            let placeholder = Fixture {
+                model: String::new(),
+                label: String::new(),
+                universe: 0,
+                address: 0,
+                profile: String::new(),
+            };
+            let (compiled, _) = imported.definition.compile(&imported.mode, placeholder)?;
+            if &compiled.model != model {
+                return Err("Mismatched definition key".into());
+            }
+        }
         let mut occupied = BTreeSet::new();
         let mut mapped = Map::new();
         for (&id, f) in &self.fixtures {
@@ -218,6 +235,7 @@ impl Patch {
         } else {
             vec![]
         };
+        let mut included: BTreeSet<_> = ids.iter().copied().collect();
         let mut remove = false;
         while let Some(t) = tokens.next() {
             let members = match t {
@@ -252,10 +270,13 @@ impl Patch {
                     return Err(format!("Unpatched channel {id}"));
                 }
                 if remove {
-                    ids.retain(|x| *x != id)
-                } else if !ids.contains(&id) {
+                    included.remove(&id);
+                } else if included.insert(id) {
                     ids.push(id)
                 }
+            }
+            if remove {
+                ids.retain(|id| included.contains(id));
             }
         }
         if ids.is_empty() {
