@@ -9,6 +9,7 @@
     <script defer src="/keys.js"></script>
     <script defer src="/magic.js"></script>
     <script defer src="/groups.js"></script>
+    <script defer src="/timeline-cues.js"></script>
     <script defer src="/app.js"></script>
   </head>
   <body>
@@ -57,8 +58,8 @@
         <div class="logo"></div>
         <button id="file">Untitled</button>
         <nav></nav>
-        <span class="space"></span><button id="releaseLocate" hidden></button
-        ><b id="mode"></b
+        <span class="space"></span><button id="releasePreview" hidden></button
+        ><button id="releaseLocate" hidden></button><b id="mode"></b
         ><button
           id="window"
           title="Pop out this workspace into a separate window"
@@ -483,7 +484,19 @@
             ><button data-mode="stop">■</button
             ><button data-mode="play" class="primary">▶ Play</button
             ><button data-mode="pause">Ⅱ</button
-            ><button data-mode="next">Next cue</button>
+            ><button
+              data-mode="next"
+              title="Start a held cue or advance to the next marker"
+            >
+              Next cue
+            </button>
+            <button
+              id="previewLights"
+              aria-pressed="false"
+              title="Show lighting at the paused playhead. Changes live lights when armed."
+            >
+              Preview lights
+            </button>
             <span class="space"></span><button id="undo">Undo</button
             ><button id="redo">Redo</button>
           </div>
@@ -495,8 +508,17 @@
             >
               + Shared track</button
             ><button id="embed">+ Embed timeline</button
-            ><button id="marker">+ Cue marker</button
-            ><span class="space"></span>Zoom<input
+            ><button id="marker" title="Add a cue at the playhead">
+              + Cue
+            </button>
+            <select id="cueJump" aria-label="Timeline cue"></select>
+            <button id="cueGo" title="Start playback at the selected cue">
+              Go to cue
+            </button>
+            <button id="cueEdit" title="Edit the selected timeline cue">
+              Edit cue
+            </button>
+            <span class="space"></span>Zoom<input
               id="zoom"
               aria-label="Zoom"
               type="range"
@@ -787,6 +809,49 @@
           ><span class="space"></span
           ><button type="button" id="cancelScene">Cancel</button
           ><button id="saveScene" class="primary">Add scene</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="timelineCue">
+      <form id="timelineCueForm">
+        <h2 id="cueHeading">Add timeline cue</h2>
+        <div class="pair">
+          <label
+            >Cue number<input
+              id="tcNumber"
+              type="number"
+              min="0"
+              step="any"
+              required
+          /></label>
+          <label
+            >Time (seconds)<input
+              id="tcTime"
+              type="number"
+              min="0"
+              step="any"
+              required
+          /></label>
+        </div>
+        <label
+          >Cue name<input id="tcName" maxlength="120" placeholder="Optional"
+        /></label>
+        <label
+          >On arrival<select id="tcArrival">
+            <option value="pause">Pause until Next cue</option>
+            <option value="continue">Continue playing</option>
+          </select></label
+        >
+        <label><input type="checkbox" id="tcLoop" /> Loop this segment</label>
+        <small
+          >Loops to the next marker or timeline end. Next cue exits a loop.
+          Embedded copies follow their parent clock.</small
+        >
+        <output class="err" id="tcError" role="alert"></output>
+        <div class="row">
+          <button type="button" id="tcDelete">Delete cue</button
+          ><button type="button" id="tcCancel">Cancel</button
+          ><button class="primary" id="tcSave">Save cue</button>
         </div>
       </form>
     </dialog>

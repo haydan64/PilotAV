@@ -55,6 +55,7 @@ def run(protocol, port, multicast=False):
             request("files", status=403)
             edit("arm", status=403, enable=True)
             edit("obs", status=403, index=0)
+            edit("preview", status=403,index=0)
             edit("locate", enable=True, status=403, id=21)
             edit("labelFixtures", ids=[21], label="Blocked", status=403)
             request("obs/scenes",status=403)
@@ -188,6 +189,32 @@ def run(protocol, port, multicast=False):
                 edit("editTrack", index=0, track=track, status=status, edit=dict(mode=mode, **kwargs))
 
             original = tracks()
+            edit("transport",index=0,mode="seek",position=5)
+            baseline=request("state")
+            edit("preview",index=0)
+            preview=request("state")
+            assert preview["preview"] and not preview["playing"][0]
+            assert preview["values"]["21"]["intensity"]==60 and preview["show"]==baseline["show"]
+            edit("transport",index=0,mode="seek",position=2.5)
+            assert request("state")["values"]["21"]["intensity"]==40
+            edit("preview",index=None)
+            assert request("state")["dmx"]==baseline["dmx"]
+            markers=[dict(time=0,number=0,pause=True,repeat=False,name="Standby"),
+                     dict(time=.15,number=1,pause=True,repeat=False,name="Hold"),
+                     dict(time=3,number=2,pause=True,repeat=False,name="End")]
+            edit("markers",index=0,markers=markers)
+            edit("markers",index=0,markers=[markers[0],dict(markers[1],number=0)],status=400)
+            edit("transport",index=0,mode="goto",cue=0)
+            time.sleep(.35)
+            held=request("state")
+            assert not held["playing"][0] and held["positions"][0]==.15
+            edit("transport",index=0,mode="next")
+            resumed=request("state")
+            assert resumed["playing"][0] and .15<=resumed["positions"][0]<3
+            edit("preview",index=0)
+            edit("transport",index=0,mode="stop")
+            assert request("state")["preview"] is None
+            edit("markers",index=0,markers=[])
             edit("tracks", index=0, before=0, targets=["22","21"], obs=False)
             assert [t["target"] for t in tracks()] == ["22","21","Group 1"]
             assert "intensity" in request("state")["trackParams"][0][0]

@@ -180,12 +180,14 @@ fn marker_pause_loop_next() {
         playing: true,
         markers: vec![
             Marker {
+                name: String::new(),
                 time: 1.,
                 number: 1.,
                 pause: true,
                 repeat: true,
             },
             Marker {
+                name: String::new(),
                 time: 4.,
                 number: 2.,
                 pause: true,
@@ -197,7 +199,9 @@ fn marker_pause_loop_next() {
     t.advance(1.1, false);
     assert!(!t.playing);
     assert_eq!(t.position, 1.);
-    t.playing = true;
+    t.advance(0., true);
+    assert!(t.playing);
+    assert_eq!(t.position, 1.);
     t.advance(3.5, false);
     assert_eq!(t.position, 1.5);
     t.advance(0., true);
@@ -294,6 +298,7 @@ fn late_tick_respects_every_boundary() {
         playing: true,
         markers: (1..=4)
             .map(|n| Marker {
+                name: String::new(),
                 time: n as f64,
                 number: n as f64,
                 pause: n == 3,

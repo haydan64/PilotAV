@@ -56,7 +56,8 @@ impl Desk {
         self.cache
             .get_or_insert_with(|| {
                 self.generation += 1;
-                let (mut values, mut owners) = self.show.evaluate();
+                let (mut values, mut owners) =
+                    self.show.evaluate_with_preview(self.preview.as_deref());
                 // Overlay only the output frame. Recording and saving still use the show.
                 if let Some(locate) = &self.locate {
                     let v = values.get_mut(&locate.id).expect("patched fixture");
@@ -110,6 +111,7 @@ struct Desk {
     generation: u64,
     cache: Option<Arc<Frame>>,
     locate: Option<ActiveLocate>,
+    preview: Option<String>,
     timing: Timing,
     show: Show,
     name: String,
@@ -219,6 +221,7 @@ async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
     let mut data = json!({
         "obs":d.obs,"user":user, "name":d.name, "rev":d.rev, "armed":d.armed, "status":d.status,
         "locating":d.locate.as_ref().map(|f|f.id),
+        "preview":d.preview,
         "frames":d.frames, "last":d.last, "generation":d.generation, "timing":d.timing,
         "playing":playing, "positions":positions, "calls":calls,
         "destination":a.network.dest.label(), "interface":a.network.interface,
@@ -367,6 +370,9 @@ enum Action {
         source: Option<usize>,
         clip: Option<Clip>,
     },
+    Preview {
+        index: Option<usize>,
+    },
     Markers {
         index: usize,
         markers: Vec<Marker>,
@@ -388,6 +394,7 @@ enum Action {
     Transport {
         index: usize,
         mode: String,
+        #[serde(alias = "cue")]
         position: Option<f64>,
     },
     Timecode {
@@ -773,6 +780,25 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
             }
         }
         Markers { index, markers } => {
+            let mut numbers = std::collections::BTreeSet::new();
+            for m in markers {
+                if !m.number.is_finite()
+                    || m.number < 0.
+                    || m.name.chars().count() > 120
+                    || !numbers.insert(if m.number == 0. {
+                        0
+                    } else {
+                        m.number.to_bits()
+                    })
+                {
+                    return Err(
+                        "Use unique nonnegative cue numbers and names up to 120 characters".into(),
+                    );
+                }
+            }
+            if markers.windows(2).any(|w| w[0].time >= w[1].time) {
+                return Err("Each timeline cue needs a distinct time in order".into());
+            }
             s.timelines
                 .get_mut(*index)
                 .ok_or("Timeline missing")?
@@ -793,6 +819,16 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 }
                 "seek" => t.position = position.ok_or("Missing time")?,
                 "next" => t.advance(0., true),
+                "goto" => {
+                    let number = position.ok_or("Choose a cue")?;
+                    t.position = t
+                        .markers
+                        .iter()
+                        .find(|m| m.number == number)
+                        .ok_or("Cue not found")?
+                        .time;
+                    t.playing = true;
+                }
                 _ => return Err("Unknown transport".into()),
             }
         }
@@ -852,6 +888,17 @@ fn apply(a: &App, r: Request, user: String) -> Api {
         return Ok(Json(json!({"selection":selection,"rev":d.rev})));
     }
     match &r.action {
+        Preview { index } => {
+            d.preview = index
+                .map(|i| {
+                    d.show
+                        .timelines
+                        .get(i)
+                        .map(|t| t.name.clone())
+                        .ok_or_else(|| bad("Timeline missing".into()))
+                })
+                .transpose()?;
+        }
         // Transport changes only the clock. Avoid cloning and validating
         // the whole rig under the playback lock on every pointer movement.
         Transport { mode, position, .. } => {
@@ -1067,6 +1114,14 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     ) {
         d.locate = None;
     }
+    if matches!(r.action, Arm { .. } | New { .. } | Open { .. })
+        || matches!(&r.action,Transport{mode,index,..} if mode=="stop" && d.preview.as_ref()==Some(&d.show.timelines[*index].name))
+        || d.preview
+            .as_ref()
+            .is_some_and(|name| !d.show.timelines.iter().any(|t| &t.name == name))
+    {
+        d.preview = None;
+    }
     if let Some(name) = &d.obs.timeline {
         match d
             .show
@@ -1280,6 +1335,7 @@ async fn main() {
             generation: 0,
             cache: None,
             locate: None,
+            preview: None,
             timing: Timing::default(),
             armed: false,
             obs,
@@ -1360,6 +1416,15 @@ async fn main() {
                 (
                     [("content-type", "text/javascript")],
                     include_str!("../web/magic.js"),
+                )
+            }),
+        )
+        .route(
+            "/timeline-cues.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/timeline-cues.js"),
                 )
             }),
         )

@@ -40,6 +40,14 @@ History travels with the archive and keeps up to ten earlier manual saves within
 
 Open Status in a second tab. Show Engine reports actual cycle intervals, including the longest interval since startup and a count of gaps of at least 50 ms. Automation priority lists timelines in track evaluation priority order, manual control and active cue sheets (newest first). Enter a channel to see which source controls each parameter. Lighting outputs lists logical and mapped universes with fixture counts and nonzero slots. Packet counts describe local sends only.
 
+## Paused lighting and timeline cues
+
+Choose **Preview lights** beside **Next cue** to send the selected timeline’s lighting at the paused playhead. Scrubbing, editing clips and paused cue holds update the look. Armed output changes the physical lights. The toggle itself leaves the clock and OBS alone. One timeline can preview at a time, respecting normal timeline priority. Preview stays out of recorded snapshots. Click **End preview** in the header to release it from any workspace. Stop on that timeline, arming, disarming, opening a show or restarting also clears preview.
+
+Choose **+ Cue** at the playhead or right-click the ruler and choose **Add cue here**. Set a number, name, time, arrival behavior and optional loop. The first marker at zero defaults to Cue 0. Between cues 0 and 1 the editor suggests 0.5. Click a ruler flag or use the cue list and **Edit cue** to move, renumber or delete a marker.
+
+**Go to cue** starts the selected cue. Playback pauses on reaching a hold. **Next cue** starts the held segment without skipping it. A loop repeats up to the next marker or the timeline end. Press **Next cue** during playback to leave the loop and advance. Embedded timelines follow the parent clock, so their own holds and loops apply only in standalone playback.
+
 ## Fixture groups
 
 Open **Groups** and choose **New group**. PilotAV suggests the first unused number and starts with your current selection. Name the group, then click fixtures to add or remove them. Filter by channel, label, model or universe/address and choose **Add visible** to append the matches. **Add selection** appends channels from Fixtures or a linked Magic Sheet. Use the arrows to order members for effects.

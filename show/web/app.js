@@ -797,6 +797,12 @@ function draw(changed, frameChanged = true) {
     : armed
       ? "● LIVE"
       : "◆ SANDBOX";
+  const endPreview = $("releasePreview");
+  endPreview.hidden = !state.preview;
+  endPreview.disabled = user !== "operator";
+  if (state.preview)
+    endPreview.textContent =
+      (endPreview.disabled ? "Preview · " : "End preview · ") + state.preview;
   const release = $("releaseLocate");
   release.hidden = !state.locating;
   release.disabled = user !== "operator";
@@ -1260,26 +1266,7 @@ for (const op of ["undo", "redo"])
       renderTimeline(true);
     }
   };
-$("marker").onclick = async () => {
-  const t = current();
-  if (!t) return;
-  const time = t.position,
-    markers = t.markers.filter((m) => m.time !== time);
-  const a = markers.filter((m) => m.time < time).at(-1)?.number ?? 0,
-    b = markers.find((m) => m.time > time)?.number;
-  const number = await ask(
-    "Cue number at " + time.toFixed(2) + "s",
-    b === undefined ? a + 1 : (a + b) / 2,
-  );
-  if (number === null) return;
-  markers.push({
-    time,
-    number: +number,
-    pause: !!(await ask("Pause on arrival? Cancel to continue through.")),
-    repeat: !!(await ask("Loop this segment? Cancel for one pass.")),
-  });
-  editTime("markers", { markers: markers.sort((a, b) => a.time - b.time) });
-};
+const timelineCues = installTimelineCues();
 function addKey(param = "intensity", time = 0, value = 100, curve = "Linear") {
   const div = document.createElement("div");
   div.className = "key";
@@ -1474,6 +1461,7 @@ function renderTimeline(changed) {
     p = t?.position || 0;
   const obs = state.obs,
     linked = !!t && obs.timeline === t.name;
+  timelineCues.draw(t, changed);
   $("addTrack").disabled = !t || state.user !== "operator";
   const main = state.mainIndex === index();
   $("clock").disabled = !main;
@@ -1513,6 +1501,7 @@ function renderTimeline(changed) {
     let duration = Math.max(
       60,
       p + 10,
+      (t.markers.at(-1)?.time ?? 0) + 10,
       t.obs_track
         ? (t.obs_track.clips?.at(-1)?.start ?? t.obs_track.start) +
             (linked ? obs.duration : 0) +
@@ -1545,15 +1534,7 @@ function renderTimeline(changed) {
       i += Math.max(Math.ceil(52 / z), Math.ceil(duration / 2000))
     )
       html += '<span style="left:' + (l + i * z + 4) + 'px">' + i + "s</span>";
-    for (const m of t.markers)
-      html +=
-        '<em style="left:' +
-        (l + m.time * z) +
-        'px">◆ ' +
-        m.number +
-        (m.repeat ? " ↻" : "") +
-        (m.pause ? " Ⅱ" : "") +
-        "</em>";
+    html += timelineCues.flags(t, l, z);
     html += "</div>";
     if (t.obs_track) {
       const disabled = state.user !== "operator" ? "disabled" : "";
@@ -1893,7 +1874,7 @@ async function scrubTo(e) {
 $("roll").onpointerdown = (e) => {
   const lane = e.target.closest(".ruler");
   if (
-    e.target.closest("b") ||
+    e.target.closest("b,[data-cue-index]") ||
     !lane ||
     e.button !== 0 ||
     scrub ||
@@ -1935,6 +1916,8 @@ $("roll").onclick = (e) => {
     lane.classList.contains("obsSource")
   )
     return;
+  const flag = e.target.closest("[data-cue-index]");
+  if (flag) return timelineCues.edit(+flag.dataset.cueIndex);
   if (e.target.closest(".laneAdd")) return $("addTrack").click();
   if (e.target.closest(".trackLane > b") && !e.target.closest(".caret")) {
     $("track").value = lane.dataset.tr;
@@ -1988,6 +1971,7 @@ document.addEventListener("keydown", (e) => {
   if (
     !online ||
     !$("timelineMenu").hidden ||
+    $("timelineCue").open ||
     $("sheetKey").open ||
     $("embedDialog").open ||
     $("sceneDialog").open ||
@@ -2547,6 +2531,18 @@ function openTimelineMenu(target, x, y) {
     item("Delete track…", () => editTrack("delete"), operator, true);
   } else {
     section(t?.name || "Timeline");
+    if (lane?.classList.contains("ruler")) {
+      const flag = target.closest("[data-cue-index]");
+      if (flag) {
+        const j = +flag.dataset.cueIndex;
+        item("Edit cue…", () => timelineCues.edit(j), operator);
+        item(
+          "Go to cue " + t.markers[j].number,
+          () => timelineCues.go(j),
+          operator,
+        );
+      } else item("Add cue here…", () => timelineCues.add(time), operator);
+    }
     if (lane?.classList.contains("ruler"))
       item(
         "Seek to " + time.toFixed(2) + " s",

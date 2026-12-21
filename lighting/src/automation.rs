@@ -267,6 +267,8 @@ impl Track {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Marker {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub time: f64,
     pub number: f64,
     pub pause: bool,
@@ -353,6 +355,11 @@ impl Timeline {
     fn advance_to(&mut self, dt: f64, next: bool, media_end: f64) {
         let i = self.markers.partition_point(|m| m.time <= self.position);
         if next {
+            // At a hold, GO starts this cue's segment instead of skipping it.
+            if !self.playing && i > 0 && self.markers[i - 1].time == self.position {
+                self.playing = true;
+                return;
+            }
             if let Some(m) = self.markers.get(i) {
                 self.position = m.time;
                 self.playing = !m.pause
@@ -638,6 +645,11 @@ impl Show {
         }
     }
     pub fn evaluate(&self) -> (Look, Owners) {
+        self.evaluate_with_preview(None)
+    }
+    /// Temporary lighting output only. The timeline clock, OBS and recorded snapshots
+    /// remain independent of a paused look.
+    pub fn evaluate_with_preview(&self, preview: Option<&str>) -> (Look, Owners) {
         let mut v = self.base.clone();
         let mut owners = Owners::new();
         for call in &self.calls {
@@ -669,14 +681,23 @@ impl Show {
                     .insert(p.clone(), "Manual".into());
             }
         }
-        for t in self.timelines.iter().rev().filter(|t| t.playing) {
+        for t in self
+            .timelines
+            .iter()
+            .rev()
+            .filter(|t| t.playing || Some(t.name.as_str()) == preview)
+        {
             self.visit(t, t.position, 0, &mut |id, p, value, weight| {
                 if let Some(x) = v.get_mut(&id).and_then(|f| f.get_mut(p)) {
                     *x += (value - *x) * weight;
-                    owners
-                        .entry(id)
-                        .or_default()
-                        .insert(p.into(), t.name.clone());
+                    owners.entry(id).or_default().insert(
+                        p.into(),
+                        if t.playing {
+                            t.name.clone()
+                        } else {
+                            format!("Preview · {}", t.name)
+                        },
+                    );
                 }
             });
         }

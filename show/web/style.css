@@ -241,6 +241,8 @@ tr.on {
   background: #273d48;
   box-shadow: inset 3px 0 var(--accent);
 }
+#releasePreview,
+#previewLights[aria-pressed="true"],
 #releaseLocate,
 #fixtures [data-locate][aria-pressed="true"] {
   background: var(--amber);
@@ -555,11 +557,39 @@ dialog::backdrop {
   z-index: 4;
   height: 40px;
 }
-.lane em {
-  position: absolute;
-  top: 20px;
+.ruler .cueFlag {
+  top: 18px;
+  height: 21px;
+  background: transparent;
+  border: 0;
+  border-left: 2px solid var(--amber);
   color: var(--amber);
+  text-align: left;
   font-size: 11px;
+  padding: 0 0 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ruler .cueFlag:hover,
+.ruler .cueFlag:focus-visible {
+  background: #46381e;
+}
+#cueJump {
+  max-width: 210px;
+}
+#timelineCue {
+  width: min(390px, 95vw);
+}
+#tcDelete {
+  color: #ffb0a0;
+}
+#tcError:empty {
+  display: none;
+}
+#releasePreview {
+  max-width: 225px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 #head {
   position: absolute;
