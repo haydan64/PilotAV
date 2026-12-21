@@ -32,7 +32,65 @@
     sending = false,
     report = {},
     drops = 0;
+  // One audio graph per renderer. The worklet receives the mixed, faded
+  // signal and outputs silence to the browser. Only the chosen sink hears it.
+  let mixer, audioError = "", pendingAudio = [], sendingAudio = false;
+  async function sendAudio() {
+    sendingAudio = true;
+    while (pendingAudio.length) {
+      try {
+        const r = await fetch("pcm" + query, {
+          method: "POST", body: pendingAudio.shift(), signal: AbortSignal.timeout(250),
+        });
+        audioError = r.ok ? "" : "Audio output unavailable";
+      } catch { audioError = "Audio transport stalled"; }
+    }
+    sendingAudio = false;
+  }
+  async function setupAudio() {
+    const mix = mixer = { context: new AudioContext({sampleRate: 48000}) };
+    const code = `
+      class Stereo extends AudioWorkletProcessor {
+        constructor() {
+          super();
+          this.packet = new Int16Array(1920);
+          this.n = 0;
+        }
+        process(inputs) {
+          const [left, right = left] = inputs[0];
+          if (left) for (let i = 0; i < left.length; i++) {
+            this.packet[this.n++] = Math.round(Math.max(-1, Math.min(1, left[i])) * 32767);
+            this.packet[this.n++] = Math.round(Math.max(-1, Math.min(1, right[i])) * 32767);
+            if (this.n === 1920) {
+              this.port.postMessage(this.packet.buffer, [this.packet.buffer]);
+              this.packet = new Int16Array(1920);
+              this.n = 0;
+            }
+          }
+          return true;
+        }
+      }
+      registerProcessor("stereo", Stereo);`;
+    const url = URL.createObjectURL(new Blob([code], {type: "text/javascript"}));
+    try {
+      await mix.context.audioWorklet.addModule(url);
+      if (mixer !== mix) return;
+      mix.node = new AudioWorkletNode(mix.context, "stereo", {
+        channelCount: 2, channelCountMode: "explicit",
+      });
+      mix.node.port.onmessage = ({data: packet}) => {
+        if (!running || mixer !== mix) return;
+        if (pendingAudio.length >= 4) pendingAudio.shift();
+        pendingAudio.push(packet);
+        if (!sendingAudio) sendAudio();
+      };
+      mix.node.connect(mix.context.destination);
+      await mix.context.resume();
+    } catch { audioError = "Audio mixer unavailable"; }
+    finally { URL.revokeObjectURL(url); }
+  }
   function remove(key, v) {
+    v.bus?.disconnect();
     v.pause();
     v.removeAttribute("src");
     v.load();
@@ -40,6 +98,10 @@
   }
   function stop() {
     running = false;
+    mixer?.context.close();
+    mixer = null;
+    pendingAudio = [];
+    audioError = "";
     for (const [k, v] of layers) remove(k, v);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     report = { running: false };
@@ -101,6 +163,10 @@
       fade = Math.min(1, Math.max(0, 1 + data.grace - age)),
       time = c.position + (c.playing ? age : 0);
     report = { running, position: time, drops, active: 0 };
+    const display = ["fullscreen","window"].includes(data.channel.mode),
+      route = data.channel.audio || (display ? "default" : "off"),
+      native = data.native_audio && route !== "off" && (route !== "default" || !display);
+    if (native && !mixer) setupAudio().catch(() => (audioError = "Audio mixer unavailable"));
     const active = new Set();
     ctx.fillStyle = "black";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -117,6 +183,7 @@
       let v = layers.get(key);
       if (!v) {
         v = document.createElement("video");
+        v.muted = true;
         v.playsInline = true;
         v.preload = "auto";
         v.src = "file/" + a.hash;
@@ -153,9 +220,12 @@
         ),
       );
       v.volume = (level * a.volume * fade * data.channel.volume) / 100;
-      v.muted =
-        data.channel.volume === 0 ||
-        !["fullscreen", "window"].includes(data.channel.mode);
+      if (native && mixer?.node && !v.bus) {
+        v.bus = mixer.context.createMediaElementSource(v);
+        v.bus.connect(mixer.node);
+      }
+      v.muted = data.channel.volume === 0 || route === "off" ||
+        (native ? !v.bus : route !== "default");
       if (play && v.paused && v.readyState >= 2 && !v.pending) {
         v.pending = true;
         v.play()
@@ -195,7 +265,7 @@
       if (!sending) sendFrame();
       else drops++;
     }
-    report.error = error || (age > 0.9 ? "Lost Show connection" : "");
+    report.error = error || audioError || (age > 0.9 ? "Lost Show connection" : "");
   }
   poll();
   requestAnimationFrame(render);

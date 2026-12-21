@@ -4330,11 +4330,12 @@ function addDestination(out) {
   card.innerHTML = `<div class="row"><label><input type="checkbox" name="enabled"> Enabled</label><button type="button">Remove output</button></div>
  <div class="outputFields">
  <label>Name<input name="name" maxlength="64" required></label>
- <label>Destination<select name="mode"><option value="window">Windowed</option><option value="fullscreen">Fullscreen</option><option value="camera">Virtual camera</option><option value="omt">OMT</option><option value="srt">SRT caller</option></select></label>
+ <label>Video destination<select name="mode"><option value="none">Off · audio only</option><option value="window">Windowed</option><option value="fullscreen">Fullscreen</option><option value="camera">Virtual camera</option><option value="omt">OMT</option><option value="srt">SRT caller</option></select></label>
  <label class="target"></label>
  <label>Source<input name="source" list="outputs" maxlength="64" placeholder="Engine track + shared feed"></label>
  <label>Resolution<select name="resolution"><option>854×480</option><option>1280×720</option><option>1920×1080</option></select></label>
  <label>Frame rate<select name="fps">${[24, 25, 30, 50, 60].map((n) => "<option>" + n + "</option>").join("")}</select></label>
+ <label>Audio destination<select name="audio"><option value="off">Off</option><option value="default">Default speakers</option></select></label>
  <label>Volume % · 0 mutes<input name="volume" type="number" min="0" max="100" required></label>
  </div><small></small>`;
   const field = (n) => card.querySelector('[name="' + n + '"]');
@@ -4342,14 +4343,40 @@ function addDestination(out) {
     field(k).value = out[k];
   field("enabled").checked = out.enabled;
   field("resolution").value = out.width + "×" + out.height;
+  const audio = field("audio");
+  if (editingDevice.report?.native_audio) {
+    audio.add(new Option("PilotAV virtual microphone", "mic"));
+    for (const d of editingDevice.report.audio_devices || [])
+      audio.add(new Option(d.name, d.id));
+  }
+  const initialSound = out.audio || (["window", "fullscreen"].includes(out.mode) ? "default" : "off");
+  if (![...audio.options].some((o) => o.value === initialSound))
+    audio.add(new Option("Unavailable · " + initialSound, initialSound));
+  audio.value = initialSound;
+  function soundHint() {
+    const muted = audio.value === "off",
+      mode = field("mode").value,
+      name = field("name").value.trim();
+    field("volume").parentElement.hidden = muted;
+    audio.setCustomValidity(mode === "none" && muted ? "Choose an audio destination for audio-only output." : "");
+    const notes = [];
+    if (mode === "camera") notes.push("OBS Video Capture Device · PilotAV " + name);
+    if (mode === "omt") notes.push("Requires libomt and libvmx.");
+    if (mode === "srt") notes.push("Requires FFmpeg with SRT and H.264.");
+    if (audio.value === "mic")
+      notes.push("OBS → Use custom audio device → PilotAV " + name + " Mic");
+    if (!muted && +field("volume").value === 0) notes.push("Muted at 0%.");
+    card.querySelector("small").textContent = notes.join(" · ");
+  }
+  audio.onchange = field("name").oninput = field("volume").oninput = soundHint;
   function target(value) {
     const mode = field("mode").value,
       display = ["window", "fullscreen"].includes(mode),
       label = card.querySelector(".target");
     const input = document.createElement(display ? "select" : "input");
     input.name = "destination";
-    label.hidden = mode === "camera";
-    field("volume").parentElement.hidden = !display;
+    label.hidden = ["camera", "none"].includes(mode);
+    field("resolution").parentElement.hidden = field("fps").parentElement.hidden = mode === "none";
     if (display) {
       input.add(new Option("Primary display", ""));
       for (const [i, s] of (editingDevice.report?.screens || []).entries())
@@ -4363,7 +4390,7 @@ function addDestination(out) {
         input.add(new Option("Unavailable · " + value, value));
     } else {
       input.placeholder = mode === "srt" ? "IP:port" : "Source name";
-      input.required = mode !== "camera";
+      input.required = !label.hidden;
       input.maxLength = 128;
     }
     input.value = value;
@@ -4371,16 +4398,7 @@ function addDestination(out) {
       display ? "Display" : mode === "srt" ? "Listener address" : "OMT name",
       input,
     );
-    card.querySelector("small").textContent = display
-      ? "Audio uses the computer’s default device."
-      : mode === "camera"
-        ? "Windows · Start to list PilotAV + the output name in OBS under Video Capture Device. Video only."
-        : "Video only · Requires " +
-        {
-          omt: "libomt and libvmx",
-          srt: "FFmpeg with SRT and H.264",
-        }[mode] +
-        " on the Playback computer.";
+    soundHint();
   }
   target(out.destination);
   field("mode").onchange = () => target("");
@@ -4394,13 +4412,14 @@ $("addOutput").onclick = () => {
       "Up to eight destinations per computer.");
   addDestination({
     name: "Output " + (n + 1),
+    audio: "off",
     mode: "window",
     width: 1280,
     height: 720,
     fps: 30,
     destination: "",
     source: "",
-    volume: 0,
+    volume: 100,
     enabled: true,
   });
 };
@@ -4415,6 +4434,7 @@ $("outputForm").onsubmit = async (e) => {
       name: v("name"),
       mode: v("mode"),
       destination: v("destination"),
+      audio: v("audio"),
       source: v("source"),
       width,
       height,

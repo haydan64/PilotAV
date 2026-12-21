@@ -119,6 +119,7 @@ impl Drop for Window {
 struct Channel {
     window: Option<Window>,
     sink: output::Sink,
+    audio: audio::Sink,
     started: Instant,
     error: String,
     report: Option<(Instant, Value)>,
@@ -126,6 +127,7 @@ struct Channel {
 pub struct Manager {
     pub url: String,
     pub screens: Vec<Screen>,
+    pub audio_devices: Vec<Value>,
     channels: Vec<Channel>,
     current: Option<Config>,
 }
@@ -134,6 +136,7 @@ impl Manager {
         Self {
             url,
             screens: displays(),
+            audio_devices: audio::devices(),
             channels: vec![],
             current: None,
         }
@@ -161,6 +164,7 @@ impl Manager {
                 self.channels.push(Channel {
                     window,
                     sink: output::Sink::new(out.clone()),
+                    audio: audio::Sink::new(out.clone()),
                     started: Instant::now(),
                     error,
                     report: None,
@@ -189,6 +193,8 @@ impl Manager {
                 let status = ch.sink.status();
                 if !ch.error.is_empty() {
                     v["error"] = json!(ch.error)
+                } else if let Some(error) = ch.audio.error() {
+                    v["error"] = json!(error)
                 } else if status.starts_with("Error") {
                     v["error"] = json!(status)
                 } else if output.enabled
@@ -209,6 +215,11 @@ impl Manager {
             return ch.sink.status();
         }
         String::new()
+    }
+    pub fn audio(&self, i: usize, bytes: Bytes) -> StatusCode {
+        self.channels
+            .get(i)
+            .map_or(StatusCode::NOT_FOUND, |ch| ch.audio.push(bytes))
     }
     pub fn frame(&self, i: usize, bytes: Bytes) -> StatusCode {
         let Some(ch) = self.channels.get(i) else {
@@ -267,7 +278,11 @@ fn launch(
                 .arg(format!("--app={page}"));
         }
     } else {
-        cmd.args(["--headless=new", "--mute-audio"]).arg(page);
+        cmd.arg("--headless=new");
+        if cfg!(windows) || o.audio_route() != "default" {
+            cmd.arg("--mute-audio");
+        }
+        cmd.arg(page);
     }
     cmd.stdout(Stdio::null())
         .stderr(Stdio::null())

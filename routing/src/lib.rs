@@ -12,11 +12,21 @@ pub struct Output {
     pub height: u32,
     pub fps: u32,
     pub volume: u8,
+    /// Missing on older shows. Preserve default speakers for displays and silence elsewhere.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audio: String,
     pub enabled: bool,
 }
 impl Output {
     pub fn display(&self) -> bool {
         matches!(self.mode.as_str(), "window" | "fullscreen")
+    }
+    pub fn audio_route(&self) -> &str {
+        match self.audio.as_str() {
+            "" if self.display() => "default",
+            "" => "off",
+            v => v,
+        }
     }
     pub fn bytes(&self) -> usize {
         self.width as usize * self.height as usize * 4
@@ -34,8 +44,17 @@ impl Output {
             )
             && matches!(self.fps, 24 | 25 | 30 | 50 | 60)
             && self.volume <= 100
+            && (matches!(self.audio_route(), "off" | "default" | "mic")
+                || (self.audio.len() <= 160
+                    && !self.audio.contains(char::is_control)
+                    && self
+                        .audio
+                        .strip_prefix("device:")
+                        .and_then(|s| s.split_once(':'))
+                        .is_some_and(|(i, n)| i.parse::<u32>().is_ok() && !n.is_empty())))
+            && (self.mode != "none" || self.audio_route() != "off")
             && match self.mode.as_str() {
-                "window" | "fullscreen" | "camera" => true,
+                "none" | "window" | "fullscreen" | "camera" => true,
                 "omt" => !self.destination.trim().is_empty(),
                 "srt" => self.destination.parse::<SocketAddr>().is_ok_and(|s| {
                     s.port() != 0 && !s.ip().is_unspecified() && !s.ip().is_multicast()
@@ -63,6 +82,7 @@ impl Default for Config {
                 height: 720,
                 fps: 30,
                 volume: 100,
+                audio: String::new(),
                 enabled: true,
             }],
         }
@@ -79,7 +99,7 @@ impl Config {
                         || p.enabled
                             && o.enabled
                             && p.mode == o.mode
-                            && !matches!(o.mode.as_str(), "window" | "camera")
+                            && !matches!(o.mode.as_str(), "window" | "camera" | "none")
                             && o.destination == p.destination)
                 })
             })
@@ -107,4 +127,23 @@ fn independent_cameras_require_distinct_names() {
     assert!(!config.valid());
     config.outputs[1].name = "Graphics".into();
     assert!(config.valid());
+}
+
+#[test]
+fn independent_audio_preserves_legacy_outputs() {
+    let mut c = Config::default();
+    let o = &mut c.outputs[0];
+    assert_eq!(o.audio_route(), "default");
+    o.mode = "camera".into();
+    assert_eq!(o.audio_route(), "off");
+    o.audio = "mic".into();
+    assert!(o.valid());
+    o.mode = "none".into();
+    assert!(o.valid());
+    o.audio = "device:2:House".into();
+    assert!(o.valid());
+    o.audio = "device:x:House".into();
+    assert!(!o.valid());
+    o.audio = "off".into();
+    assert!(!o.valid());
 }

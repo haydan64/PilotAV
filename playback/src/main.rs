@@ -1,3 +1,4 @@
+mod audio;
 mod cli;
 mod managed;
 mod output;
@@ -101,7 +102,7 @@ impl Player {
                 .iter()
                 .find(|o| o["running"] == true)
                 .or(outputs.first());
-            json!({"id":self.id,"name":self.name,"boot":self.boot,"screens":manager.screens,"version":env!("CARGO_PKG_VERSION"),"transfer":*self.transfer.lock().unwrap(),"renderer":renderer,"outputs":outputs})
+            json!({"id":self.id,"name":self.name,"boot":self.boot,"screens":manager.screens,"audio_devices":manager.audio_devices,"native_audio":cfg!(windows),"version":env!("CARGO_PKG_VERSION"),"transfer":*self.transfer.lock().unwrap(),"renderer":renderer,"outputs":outputs})
         };
         let now = Instant::now();
         let challenge = random();
@@ -234,6 +235,13 @@ struct Channel {
     #[serde(default)]
     channel: usize,
 }
+async fn pcm(
+    State(p): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<Channel>,
+    bytes: Bytes,
+) -> StatusCode {
+    p.manager.lock().unwrap().audio(q.channel, bytes)
+}
 async fn frame(
     State(p): State<Shared>,
     axum::extract::Query(q): axum::extract::Query<Channel>,
@@ -269,7 +277,7 @@ async fn clock(
         });
     }
     Json(
-        json!({"clock":clock,"channel":out,"active":active,"age":at.elapsed().as_secs_f64(),"grace":v["config"]["grace"].as_f64().unwrap_or(3.),"sink":status}),
+        json!({"clock":clock,"channel":out,"native_audio":cfg!(windows),"active":active,"age":at.elapsed().as_secs_f64(),"grace":v["config"]["grace"].as_f64().unwrap_or(3.),"sink":status}),
     )
 }
 fn range(header: Option<&str>, size: u64) -> Option<(u64, u64)> {
@@ -433,8 +441,12 @@ async fn run() -> Result<()> {
     tokio::spawn(async move {
         loop {
             sleep(Duration::from_secs(8)).await;
-            if let Ok(list) = tokio::task::spawn_blocking(managed::displays).await {
-                screens.manager.lock().unwrap().screens = list;
+            if let Ok((list, devices)) =
+                tokio::task::spawn_blocking(|| (managed::displays(), audio::devices())).await
+            {
+                let mut manager = screens.manager.lock().unwrap();
+                manager.screens = list;
+                manager.audio_devices = devices;
             }
         }
     });
@@ -487,6 +499,10 @@ async fn run() -> Result<()> {
             &path,
             Router::new()
                 .route("/clock", post(clock))
+                .route(
+                    "/pcm",
+                    post(pcm).layer(axum::extract::DefaultBodyLimit::max(3840)),
+                )
                 .route("/file/{hash}", get(file))
                 .route(
                     "/frame",

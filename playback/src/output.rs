@@ -18,7 +18,7 @@ impl Sink {
     }
     pub fn new(out: Output) -> Self {
         let size = out.bytes();
-        let mode = if !out.enabled || out.display() {
+        let mode = if !out.enabled || out.display() || out.mode == "none" {
             String::new()
         } else {
             out.mode.clone()

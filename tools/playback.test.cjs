@@ -117,6 +117,14 @@ async function launch(role, opts) {
       if (extra) {
         await desk.click("#addOutput");
         const card = desk.locator(".destinationCard").last();
+        if (process.platform === "win32") {
+          await card.locator("[name=audio]").selectOption("mic");
+          await card.locator("[name=mode]").selectOption("camera");
+          assert.match(await card.locator("small").innerText(), /PilotAV Output 2 Mic/);
+          await card.locator("[name=mode]").selectOption("window");
+          assert.equal(await card.locator("[name=audio]").inputValue(), "mic");
+          await card.locator("[name=audio]").selectOption("off");
+        }
         await card.locator("[name=source]").fill("Lobby screen");
         await card.locator("[name=resolution]").selectOption("1920×1080");
       }
@@ -188,7 +196,7 @@ async function launch(role, opts) {
     await aux.waitForFunction(
       () => running && canvas.width === 1920 && data.clock.clips.length === 0,
     );
-    assert.equal(await aux.evaluate(() => data.channel.volume), 0);
+    assert.equal(await aux.evaluate(() => data.channel.audio), "off");
     const read = async () =>
       (await api("playback/link")).find((d) => d.name === "Stage")?.report
         ?.renderer;
