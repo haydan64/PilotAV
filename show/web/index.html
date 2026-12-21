@@ -717,43 +717,18 @@
         <section id="Playback" hidden>
           <div class="libraryHead">
             <h2>Playback engines</h2>
-            <button id="mediaOff">Disconnect all</button>
+            <button id="refreshPlayback">Refresh</button>
           </div>
           <div id="receiverPanel">
-            <form id="newReceiver" class="bar">
-              <label
-                >Computer name<input
-                  required
-                  maxlength="64"
-                  placeholder="Stage left"
-                  id="receiverName"
-              /></label>
-              <label
-                >Receive output<input
-                  required
-                  maxlength="64"
-                  value="Program"
-                  id="receiverOutput"
-                  list="outputs"
-              /></label>
-              <button class="primary" id="mediaLink">+ Add engine</button>
-            </form>
             <p>
-              Run PilotAV Playback on each computer. Enter
-              <strong id="showAddress"></strong> and its own key. Assign the
-              same output to mirror displays.
+              Start PilotAV Playback on the receiving computer and connect it to
+              <strong id="showAddress"></strong>. Choose Claim when it appears
+              below.
             </p>
-            <div id="keyPanel" hidden>
-              <label
-                ><span id="keyName"></span>
-                <input
-                  id="mediaKey"
-                  readonly
-                  size="36"
-                  aria-label="Playback key"
-              /></label>
-              <button id="hideKey">Hide key</button>
-            </div>
+            <p>
+              Assign the same output to mirror displays. Remove releases
+              ownership when the receiver next connects.
+            </p>
             <output id="receiverStatus" role="status"></output>
             <div id="mediaDevices"></div>
           </div>

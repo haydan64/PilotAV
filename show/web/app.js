@@ -38,7 +38,6 @@ function tell(s, err = false) {
   $("feedback").className = err ? "err" : "";
 }
 function showPage(name) {
-  if (view === "Playback") hideReceiverKey();
   view = pages.includes(name) ? name : "Fixtures";
   location.hash = view;
   document.title = view + " · PilotAV";
@@ -297,7 +296,6 @@ function connection(ok) {
   ])
     el.inert = !ok;
   if (!ok) {
-    hideReceiverKey();
     closeTimelineMenu();
     for (const modal of all("dialog[open]")) modal.close("cancel");
     $("cmd").value = "";
@@ -3852,10 +3850,6 @@ function updateOutputs(devices) {
   ]);
   $("outputs").replaceChildren(...Array.from(names, (n) => new Option(n, n)));
 }
-function hideReceiverKey() {
-  $("mediaKey").value = "";
-  $("keyPanel").hidden = true;
-}
 function manageError(e) {
   $("receiverStatus").textContent = e.message;
 }
@@ -3863,13 +3857,15 @@ async function refreshReceivers() {
   const rows = await api("playback/link");
   if (view !== "Playback") return;
   updateOutputs(rows);
-  $("mediaOff").disabled = !rows.length;
+
   const body = rows
     .map((d) => {
       const r = d.report || {},
         render = r.renderer || {};
+      if (!d.claimed)
+        return `<tr><td><strong>${esc(d.name)}</strong><br><small>${esc(d.id)}</small></td><td class="connected">Available</td><td>Program</td><td>Waiting for claim</td><td>—</td><td><button class="primary" data-claim="${d.handle}">Claim</button></td></tr>`;
       const status = !d.report
-        ? "Waiting for key"
+        ? "Offline"
         : !d.online
           ? "Offline"
           : render.running
@@ -3882,14 +3878,14 @@ async function refreshReceivers() {
  <td class="${d.online ? "connected" : ""}">${status}</td>
  <td>${esc(d.output)} <button data-route="${d.handle}">Change</button></td>
  <td>${d.online ? esc(render.error || r.transfer || "") : "—"}</td><td>${d.online ? frame : ""}</td>
- <td><button data-remove="${d.handle}">Disconnect</button></td></tr>`;
+ <td><button data-remove="${d.handle}">Remove</button></td></tr>`;
     })
     .join("");
   const table = body
     ? "<table><thead><tr><th>Computer</th><th>Status</th><th>Output</th><th>Media</th><th>Frame</th><th></th></tr></thead><tbody>" +
       body +
       "</tbody></table>"
-    : "<p>No engines added yet.</p>";
+    : "<p>Waiting for Playback computers to connect…</p>";
   if ($("mediaDevices").innerHTML !== table)
     $("mediaDevices").innerHTML = table;
 }
@@ -3897,7 +3893,6 @@ function refreshManagers() {
   const allowed = state.user === "operator";
   $("receiverPanel").hidden =
     $("libraryPanel").hidden =
-    $("mediaOff").hidden =
     $("mediaRefresh").hidden =
       !allowed;
   $("showAddress").textContent = location.host;
@@ -3916,64 +3911,36 @@ setInterval(() => {
     refreshReceivers().catch(manageError);
 }, 1500);
 $("libraryQuery").oninput = drawLibrary;
-$("hideKey").onclick = hideReceiverKey;
-$("newReceiver").onsubmit = async (e) => {
-  e.preventDefault();
-  const name = val("receiverName"),
-    output = val("receiverOutput");
-  $("mediaLink").disabled = true;
-  try {
-    const res = await api("playback/link", { enable: true, name, output });
-    if (view !== "Playback" || !online) return;
-    $("keyPanel").hidden = false;
-    $("mediaKey").value = res.key;
-    $("mediaKey").select();
-    $("keyName").textContent = "Key for " + name;
-    $("receiverName").value = "";
-    $("receiverStatus").textContent =
-      "Copy this key now. It disappears when you leave this tab or add another engine.";
-    await refreshReceivers();
-  } catch (e) {
-    manageError(e);
-  } finally {
-    $("mediaLink").disabled = false;
-  }
-};
+$("refreshPlayback").onclick = refreshManagers;
 $("mediaDevices").onclick = async (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   const name = b.closest("tr").querySelector("strong").textContent;
-  const handle = b.dataset.route || b.dataset.remove;
-  const remove = !!b.dataset.remove;
-  const output = remove
-    ? null
-    : await ask(
-        "Change the live output for " + name,
-        b.closest("td").firstChild.textContent.trim(),
-      );
-  if (
-    remove
-      ? !(await ask("Disconnect " + name + " and revoke its key?"))
-      : !output
-  )
-    return;
-  try {
-    await api("playback/link", { handle, remove, output });
-    if (remove && $("keyName").textContent === "Key for " + name)
-      hideReceiverKey();
-    $("receiverStatus").textContent = "";
-    await refreshReceivers();
-  } catch (e) {
-    manageError(e);
+  const handle = b.dataset.route || b.dataset.remove || b.dataset.claim;
+  const remove = !!b.dataset.remove,
+    claim = !!b.dataset.claim;
+  let output = "Program";
+  if (remove) {
+    if (
+      !(await ask(
+        "Remove " + name + " and allow another Show Engine to claim it?",
+      ))
+    )
+      return;
+  } else if (!claim) {
+    output = await ask(
+      "Change the live output for " + name,
+      b.closest("td").firstChild.textContent.trim(),
+    );
+    if (!output) return;
   }
-};
-$("mediaOff").onclick = async () => {
-  if (!(await ask("Disconnect all Playback Engines and revoke all keys?")))
-    return;
   try {
-    await api("playback/link", { enable: false });
-    hideReceiverKey();
-    $("receiverStatus").textContent = "";
+    await api("playback/link", { handle, remove, claim, output });
+    $("receiverStatus").textContent = claim
+      ? name + " claimed. Choose Change to route a different output."
+      : remove
+        ? name + " removed. Offline receivers unlock when they reconnect."
+        : "";
     await refreshReceivers();
   } catch (e) {
     manageError(e);

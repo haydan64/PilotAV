@@ -1,4 +1,6 @@
+mod cli;
 mod output;
+mod pair;
 use axum::{
     Json, Router,
     body::Body,
@@ -14,6 +16,7 @@ use hyper::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashSet,
     env,
@@ -33,6 +36,9 @@ struct Player {
     root: PathBuf,
     host: SocketAddr,
     key: String,
+    secret: String,
+    local: pair::Local,
+    claimed: AtomicBool,
     id: String,
     name: String,
     output: String,
@@ -60,7 +66,7 @@ fn random() -> String {
     )
 }
 impl Player {
-    async fn request(&self, path: &str, data: Option<Value>) -> Result<Incoming> {
+    async fn request(&self, path: &str, data: Option<Value>, challenge: &str) -> Result<Incoming> {
         let stream = TcpStream::connect(self.host).await?;
         stream.set_nodelay(true)?;
         let (mut sender, conn) =
@@ -68,7 +74,11 @@ impl Player {
         tokio::spawn(async move {
             let _ = conn.await;
         });
-        let req = Request::builder()
+        let mut builder = Request::builder().header("x-challenge", challenge);
+        if !self.claimed.load(Ordering::Acquire) && path == "/playback/clock" {
+            builder = builder.header("x-offer", &self.secret)
+        }
+        let req = builder
             .uri(path)
             .method(if data.is_some() { "POST" } else { "GET" })
             .header("host", self.host.to_string())
@@ -79,12 +89,6 @@ impl Player {
                 data.map(|x| x.to_string()).unwrap_or_default(),
             )))?;
         let r = sender.send_request(req).await?;
-        if r.status() == StatusCode::UNAUTHORIZED {
-            *self.clock.lock().unwrap() = Some((
-                Instant::now(),
-                json!({"clips":[],"position":0.,"playing":false,"revoked":true}),
-            ));
-        }
         if !r.status().is_success() {
             return Err(r.status().to_string().into());
         }
@@ -93,13 +97,33 @@ impl Player {
     async fn poll(&self) -> Result<()> {
         let report = json!({"id":self.id,"name":self.name,"output":self.output,"version":env!("CARGO_PKG_VERSION"),"transfer":*self.transfer.lock().unwrap(),"renderer":self.report.lock().unwrap().as_ref().filter(|(at,_)|at.elapsed().as_secs()<3).map(|(_,r)|r)});
         let now = Instant::now();
-        let body = self.request("/playback/clock", Some(report)).await?;
-        let mut v: Value = serde_json::from_slice(
+        let challenge = random();
+        let body = self
+            .request("/playback/clock", Some(report), &challenge)
+            .await?;
+        let envelope: Value = serde_json::from_slice(
             &http_body_util::Limited::new(body, 2 << 20)
                 .collect()
                 .await?
                 .to_bytes(),
         )?;
+        if envelope["pending"] == true && !self.claimed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut v = pair::verify(&self.secret, &challenge, envelope)?;
+        if v["released"] == true {
+            self.local.reset()?;
+            *self.clock.lock().unwrap() = Some((
+                Instant::now(),
+                json!({"revoked":true,"clips":[],"playing":false,"position":0}),
+            ));
+            return Ok(());
+        }
+        if !self.claimed.load(Ordering::Acquire) {
+            self.local.save(self)?;
+            self.claimed.store(true, Ordering::Release);
+            println!("  Claimed by {}. Output: {}", self.host, v["output"]);
+        }
         let route = v["output"].as_str().unwrap_or(&self.output).to_owned();
         let clips = v["clips"].as_array_mut().ok_or("Invalid schedule")?;
         clips.retain(|x| x["clip"]["output"] == route);
@@ -126,7 +150,7 @@ impl Player {
         let mut f = fs::File::create(&tmp).await?;
         let mut body = timeout(
             Duration::from_secs(8),
-            self.request(&format!("/media/{hash}"), None),
+            self.request(&format!("/media/{hash}"), None, ""),
         )
         .await??;
         let mut digest = Sha256::new();
@@ -197,7 +221,9 @@ async fn clock(State(p): State<Shared>, Json(report): Json<Value>) -> Json<Value
     }
     let lock = p.clock.lock().unwrap();
     let Some((at, v)) = &*lock else {
-        return Json(json!({"offline":true,"output":p.output}));
+        return Json(
+            json!({"offline":true,"output":p.output,"host":p.host,"claimed":p.claimed.load(Ordering::Acquire)}),
+        );
     };
     let ready = p.ready.lock().unwrap();
     let mut clock = v.clone();
@@ -268,53 +294,84 @@ async fn file(
 fn setting(name: &str, default: &str) -> String {
     env::var(format!("PILOTAV_{name}")).unwrap_or_else(|_| default.into())
 }
-fn prompt(name: &str, label: &str, default: &str) -> String {
-    if let Ok(s) = env::var(format!("PILOTAV_{name}")) {
-        return s;
-    }
-    println!("{label} [{default}]");
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).unwrap();
-    if line.trim().is_empty() {
-        default.into()
-    } else {
-        line.trim().into()
+#[tokio::main]
+async fn main() {
+    if let Err(e) = run().await {
+        cli::finish(&e.to_string());
+        std::process::exit(1)
     }
 }
-#[tokio::main]
-async fn main() -> Result<()> {
-    let host = prompt("SHOW", "Show Engine IP:port", "127.0.0.1:8731").parse()?;
-    let key = prompt("PLAYBACK_KEY", "Individual key from Playback", "");
-    if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("Invalid Playback key".into());
+async fn run() -> Result<()> {
+    let local = pair::Local::open()?;
+    if matches!(env::args().nth(1).as_deref(), Some("--reset" | "reset")) {
+        local.reset()?;
+        println!("Playback ownership cleared. Restart Playback to offer it to a Show Engine.");
+        return Ok(());
+    }
+    let owner = local.read()?;
+    let claimed = owner.is_some();
+    if cli::interactive() {
+        println!(
+            "\n  PilotAV  /  Playback   v{}\n  Type Q to quit. Output stays off until you click Start output.",
+            env!("CARGO_PKG_VERSION")
+        );
     }
     let output = setting("OUTPUT", "Program");
     let root = PathBuf::from(setting("CACHE", "pilotav-cache"));
-    fs::create_dir_all(&root).await?;
-    let identity = root.join("identity");
-    let id = match fs::read_to_string(&identity).await {
-        Ok(id) => id,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let id = random();
-            fs::write(identity, &id).await?;
-            id
+    fs::create_dir_all(&root)
+        .await
+        .map_err(|e| format!("Cannot create media cache at {}. {e}", root.display()))?;
+    let pair = if let Some(pair) = owner {
+        if let Ok(s) = env::var("PILOTAV_SHOW")
+            && cli::address(&s) != Some(pair.host)
+        {
+            return Err(format!(
+                "Owned by {}. Remove it in Playback there or run pilotav-playback --reset locally.",
+                pair.host
+            )
+            .into());
         }
-        Err(e) => return Err(e.into()),
+        println!("  Reconnecting to the owning Show Engine at {}", pair.host);
+        pair
+    } else {
+        let host = cli::host().await?;
+        let identity = root.join("identity");
+        let id = match fs::read_to_string(&identity).await {
+            Ok(id) => id,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let id = random();
+                fs::write(identity, &id).await?;
+                id
+            }
+            Err(e) => return Err(e.into()),
+        };
+        pair::Pair {
+            host,
+            id,
+            key: random(),
+            secret: random(),
+        }
     };
     let grace = setting("GRACE", "3").parse::<f64>()?;
     if !(0.25..=300.).contains(&grace) {
         return Err("Invalid grace".into());
     }
-    let listener = tokio::net::TcpListener::bind((
-        "127.0.0.1",
-        setting("PLAYBACK_PORT", "8732").parse::<u16>()?,
-    ))
-    .await?;
-    let p = Arc::new(Player {
-        host,
-        key,
+    let port = setting("PLAYBACK_PORT", "8732")
+        .parse::<u16>()
+        .map_err(|_| "Check PILOTAV_PLAYBACK_PORT")?;
+    let listener=match tokio::net::TcpListener::bind(("127.0.0.1",port)).await{
+     Ok(l)=>l,
+     Err(e) if e.kind()==std::io::ErrorKind::AddrInUse=>return Err(format!("Port {port} is in use. Check for an existing Playback window or choose another PILOTAV_PLAYBACK_PORT.").into()),
+     Err(e)=>return Err(e.into())
+    };
+    let player = Player {
+        host: pair.host,
+        key: pair.key,
+        secret: pair.secret,
+        id: pair.id,
+        local,
+        claimed: AtomicBool::new(claimed),
         root,
-        id,
         output,
         name: setting(
             "PLAYER_NAME",
@@ -327,31 +384,66 @@ async fn main() -> Result<()> {
         transfer: Mutex::default(),
         report: Mutex::default(),
         clock: Mutex::default(),
-        sink: output::Sink::new(),
-    });
+        sink: output::Sink::new(cli::adapter()?),
+    };
+    if !claimed {
+        println!(
+            "  Waiting for claim. Open http://{}/#Playback and click Claim beside {}.",
+            player.host, player.name
+        )
+    }
+    let p = Arc::new(player);
     tokio::spawn(p.clone().sync());
     let q = p.clone();
     tokio::spawn(async move {
+        let mut last = None;
         loop {
             let ok = matches!(
                 timeout(Duration::from_millis(800), q.poll()).await,
                 Ok(Ok(()))
             );
-            sleep(Duration::from_millis(if ok { 45 } else { 350 })).await;
+            if q.clock
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|(_, v)| v["revoked"] == true)
+            {
+                println!(
+                    "  Released by Show Engine. Close and restart Playback to join another show."
+                );
+                break;
+            }
+            if cli::interactive() && last != Some(ok) {
+                println!(
+                    "  {}",
+                    if ok {
+                        "Show Engine online."
+                    } else {
+                        "Show Engine unavailable or ownership not verified. Retrying..."
+                    }
+                );
+            }
+            last = Some(ok);
+            sleep(Duration::from_millis(
+                if ok && q.claimed.load(Ordering::Acquire) {
+                    45
+                } else {
+                    600
+                },
+            ))
+            .await;
         }
     });
     let path = format!("/{}", random());
     let url = format!("http://{}{path}/", listener.local_addr()?);
     println!("Open Playback on this computer at {url}");
-    if env::var_os("PILOTAV_SHOW").is_none() {
-        let launcher = if cfg!(windows) {
-            "explorer.exe"
-        } else if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
-        };
-        let _ = std::process::Command::new(launcher).arg(&url).spawn();
+    if cli::interactive() {
+        println!(
+            "  Keep this window open. Click Start output in the browser when ready.\n  If the browser did not open, copy the link above into Chrome or Edge.\n  Press Ctrl+C to stop Playback."
+        );
+        if env::var_os("PILOTAV_NO_BROWSER").is_none() {
+            cli::open(&url)
+        }
     }
     let app = Router::new()
         .route(

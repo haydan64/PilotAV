@@ -860,7 +860,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     let _files = (!matches!(r.action, Arm { enable: false })).then(|| a.files.lock().unwrap());
     let mut d = a.desk.lock().unwrap();
     if matches!(r.action, Arm { enable: false }) {
-        a.media.disconnect();
+        a.media.stop_outputs();
         d.obs.select(None);
         d.armed = false
     } else if r.rev != d.rev {
@@ -1035,7 +1035,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             d = a.desk.lock().unwrap();
             d.obs.select(None);
             d.armed = false;
-            a.media.disconnect();
+            a.media.stop_outputs();
             d.status = "Sandbox".into();
             d.name = name.clone();
             d.show = s;

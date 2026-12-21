@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 approved = {
-    "ISC",
+    "ISC", "BSD-3-Clause",
     "BSD-2-Clause OR Apache-2.0 OR MIT", "MIT", "Apache-2.0", "MIT OR Apache-2.0", "Apache-2.0 OR MIT",
     "Apache-2.0 OR BSL-1.0", "MIT AND BSD-3-Clause", "MIT/Apache-2.0",
     "MIT OR Apache-2.0 OR LGPL-2.1-or-later", "Unlicense OR MIT",

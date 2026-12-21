@@ -16,16 +16,7 @@ impl Sink {
     pub fn status(&self) -> String {
         self.status.lock().unwrap().clone()
     }
-    pub fn new() -> Self {
-        let mode = if env::var_os("PILOTAV_SHOW").is_some() {
-            setting("VIDEO_OUT", "")
-        } else {
-            prompt(
-                "VIDEO_OUT",
-                "Additional video output (camera, omt, srt:IP:port or blank for display only)",
-                "",
-            )
-        };
+    pub fn new(mode: String) -> Self {
         let status = Arc::new(Mutex::new(mode.clone()));
         if mode.is_empty() {
             return Self { tx: None, status };

@@ -62,7 +62,7 @@
 </style>
 <header>
   <b>PilotAV <strong>Playback</strong></b
-  ><span id="route"></span> <button id="start">Start output</button
+  ><span id="route"></span> <button id="start" disabled>Start output</button
   ><label><input type="checkbox" id="mute" /> Mute</label>
   <button id="displays">Displays</button
   ><select hidden id="screen"></select>
@@ -134,12 +134,19 @@
           body: JSON.stringify(report),
           signal: AbortSignal.timeout(750),
         });
+      const previous = data?.clock?.stop;
       data = await r.json();
+      if (running && (data.clock?.revoked || previous !== data.clock?.stop))
+        el("start").click();
+      el("start").disabled = !data.clock || !!data.clock.revoked;
+      if (!data.clock)
+        el("position").textContent = data.claimed
+          ? "Reconnecting to " + data.host
+          : "Waiting for Claim in Playback on " + data.host;
       stamp = (now + performance.now()) / 2;
       el("route").textContent =
         data.output + (data.sink ? " · " + data.sink : "");
-      el("cache").textContent =
-        data.transfer || "Check Show address and link key";
+      el("cache").textContent = data.transfer || "Output disabled";
     } catch {}
     setTimeout(poll, 33);
   }
@@ -164,7 +171,7 @@
     if (data.clock.revoked) {
       if (running) el("start").click();
       el("position").textContent =
-        "Disconnected · restart Playback with the new key";
+        "Released · close and restart Playback to join another Show Engine";
       return;
     }
     const age = data.age + Math.max(0, (now - stamp) / 1000),

@@ -16,9 +16,18 @@ async function launch(role, opts) {
     stdio: ["ignore", "pipe", "inherit"],
   });
   children.push(p);
-  for await (const line of p.stdout) {
-    const match = line.toString().match(/http:\/\/127\.0\.0\.1:\d+[^\s]*/);
-    if (match) return match[0];
+  for await (const line of p.stdout.iterator({ destroyOnReturn: false })) {
+    const match = line
+      .toString()
+      .match(
+        role === "show"
+          ? /http:\/\/127\.0\.0\.1:\d+/
+          : /http:\/\/127\.0\.0\.1:\d+\/[a-f0-9-]+\//,
+      );
+    if (match) {
+      p.stdout.resume();
+      return match[0];
+    }
   }
   throw Error("Failed startup");
 }
@@ -69,18 +78,7 @@ async function launch(role, opts) {
       document.querySelector("#uploadStatus").textContent.includes("Uploaded"),
     );
     await desk.click('[data-page="Playback"]');
-    await desk.fill("#receiverName", "Stage");
-    await desk.click("#mediaLink");
-    await desk.waitForSelector("#mediaKey:visible");
-    const key = await desk.inputValue("#mediaKey");
-    await desk.fill("#receiverName", "Lobby");
-    await desk.fill("#receiverOutput", "Lobby screen");
-    await desk.click("#mediaLink");
-    await desk.waitForFunction(() =>
-      document.querySelector("#keyName").textContent.includes("Lobby"),
-    );
-    const second = await desk.inputValue("#mediaKey");
-    assert.notEqual(key, second);
+
     await desk.click('[data-page="Timeline"]');
     await desk.click("#mediaOpen");
     await desk.waitForSelector("#mediaList option", { state: "attached" });
@@ -104,7 +102,9 @@ async function launch(role, opts) {
     const local = await launch("playback", {
       PILOTAV_CACHE: root + "/cache",
       PILOTAV_PLAYBACK_PORT: "0",
-      PILOTAV_PLAYBACK_KEY: key,
+      LOCALAPPDATA: path.resolve(root, "stage"),
+      XDG_STATE_HOME: path.resolve(root, "stage"),
+      PILOTAV_PLAYER_NAME: "Stage",
       PILOTAV_SHOW: new URL(base).host,
       PILOTAV_OUTPUT: "Program",
       PILOTAV_GRACE: "1",
@@ -112,16 +112,28 @@ async function launch(role, opts) {
     const other = await launch("playback", {
       PILOTAV_CACHE: root + "/second",
       PILOTAV_PLAYBACK_PORT: "0",
-      PILOTAV_PLAYBACK_KEY: second,
+      LOCALAPPDATA: path.resolve(root, "lobby"),
+      XDG_STATE_HOME: path.resolve(root, "lobby"),
+      PILOTAV_PLAYER_NAME: "Lobby",
       PILOTAV_SHOW: new URL(base).host,
       PILOTAV_GRACE: "1",
     });
     const lobby = await browser.newPage();
     await lobby.goto(other);
-    await lobby.waitForFunction(() => data?.clock?.output === "Lobby screen");
-    assert.equal(await lobby.evaluate(() => data.clock.clips.length), 0);
     await desk.click('[data-page="Playback"]');
     const row = desk.locator("#mediaDevices tr").filter({ hasText: "Lobby" });
+    assert.equal(await lobby.isDisabled("#start"), true);
+    await row.locator("[data-claim]").click();
+    await desk
+      .locator("#mediaDevices tr")
+      .filter({ hasText: "Stage" })
+      .locator("[data-claim]")
+      .click();
+    await row.locator("[data-route]").click();
+    await desk.fill("#answer", "Lobby screen");
+    await desk.click('#question [value="ok"]');
+    await lobby.waitForFunction(() => data?.clock?.output === "Lobby screen");
+    assert.equal(await lobby.evaluate(() => data.clock.clips.length), 0);
     await row.locator("[data-route]").click();
     await desk.fill("#answer", "Program");
     await desk.click('#question [value="ok"]');
@@ -161,7 +173,10 @@ async function launch(role, opts) {
     assert.notEqual(both[0].report.id, both[1].report.id);
     const duplicate = await fetch(base + "/playback/clock", {
       method: "POST",
-      headers: { Authorization: key, "Content-Type": "application/json" },
+      headers: {
+        Authorization: "unpaired",
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify({ id: "different-computer" }),
     });
     assert.equal(duplicate.status, 401);
@@ -170,7 +185,7 @@ async function launch(role, opts) {
     await lobby.waitForFunction(() => data?.clock?.revoked);
     assert.equal((await api("playback/link")).length, 1);
     console.log(
-      "Two receivers mirrored Program, rejected key reuse and disconnected independently",
+      "Two receivers claimed, mirrored Program and released independently",
     );
     await edit("transport", { mode: "play" });
     await wait((r) => r.frame > 14.6 && Math.abs(r.frame - r.target) < 0.15);
