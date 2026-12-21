@@ -154,6 +154,9 @@ async function launch(role, opts) {
     await desk.fill("#mediaStart", "9.45");
     await desk.click("#mediaSave");
     await desk.waitForSelector("[data-media]");
+    const wave = desk.locator('[data-engine="0"] .waveReady canvas').first();
+    await wave.waitFor({state:"visible", timeout:60000});
+    assert.ok(await wave.evaluate(c => c.width <= 8192 && c.height > 0));
     await desk.click("[data-add-media]");
     await desk.waitForSelector("#mediaList option", { state: "attached" });
     await desk.fill("#mediaLength", "5");

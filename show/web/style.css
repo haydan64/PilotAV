@@ -1854,3 +1854,49 @@ nav button {
   display: block;
   line-height: 1.6;
 }
+
+.mediaLane:has([data-media] canvas) {
+  height: 86px;
+}
+.mediaLane [data-media] canvas,
+.mediaLane [data-media] strong {
+  position: absolute;
+  pointer-events: none;
+}
+.mediaLane [data-media] canvas {
+  top: 21px;
+  height: calc(100% - 24px);
+  width: 0;
+}
+.mediaLane [data-media] strong {
+  top: 2px;
+  left: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.mediaLane .waveReady {
+  background: linear-gradient(#234940 20px, #13332e 20px);
+}
+.waveGuide {
+  position: absolute;
+  top: 0;
+  z-index: 2;
+  border-left: 1px dashed #b5fbeaab;
+  pointer-events: none;
+}
+.waveGuide::before {
+  content: attr(data-time);
+  display: inline-block;
+  position: sticky;
+  top: 40px;
+  margin-left: 3px;
+  padding: 2px 5px;
+  background: #0a211f;
+  color: #b0f7dd;
+  font: 12px Consolas, monospace;
+  white-space: nowrap;
+  border-radius: 3px;
+}
+.waveGuide.nearRight::before {
+  transform: translateX(calc(-100% - 8px));
+}

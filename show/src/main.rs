@@ -1456,6 +1456,15 @@ async fn main() {
             get(|| async { Html(include_str!("../web/index.html")) }),
         )
         .route(
+            "/waveforms.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript")],
+                    include_str!("../web/waveforms.js"),
+                )
+            }),
+        )
+        .route(
             "/brush.js",
             get(|| async {
                 (

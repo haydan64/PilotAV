@@ -1443,6 +1443,7 @@ function paint(c) {
   }
   return "linear-gradient(90deg," + stops.join(",") + ")";
 }
+const drawWaveforms = waveformView($("roll"), () => token);
 function renderTimeline(changed) {
   if (changed) closeTimelineMenu();
   const box = $("roll"),
@@ -1480,6 +1481,7 @@ function renderTimeline(changed) {
       (p % 60).toFixed(3).padStart(6, "0");
   $("clock").style.color = state.playing[index()] ? "#a6ecc7" : "";
   if (!t) {
+    drawWaveforms(null);
     box.innerHTML = '<div class="empty">Add a timeline to begin</div>';
     $("track").replaceChildren();
     return;
@@ -1687,6 +1689,7 @@ function renderTimeline(changed) {
     });
     box.innerHTML = html + '<div id="head"></div>';
     $("head").style.height = box.scrollHeight + "px";
+    drawWaveforms(t, z, l, state.user === "operator");
     if (t.obs_track) {
       obsEditor.bind();
       $("obsEnabled").onclick = (e) => {
