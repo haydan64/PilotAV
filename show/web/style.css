@@ -325,15 +325,25 @@ h1 {
 dialog {
   width: auto;
 }
-#labelDialog {
-  width: min(400px, 94vw);
-}
 #labelChannels {
-  display: block;
-  max-height: 6em;
+  max-height: 5em;
   overflow: auto;
-  margin-bottom: 12px;
   color: var(--accent);
+}
+#labelFeedback {
+  color: var(--accent);
+}
+#labelFeedback:empty {
+  display: none;
+}
+#addPatch summary {
+  cursor: pointer;
+  padding: 9px 0;
+  font-weight: 600;
+}
+#labelForm,
+#addPatch {
+  flex: none;
 }
 dialog .row {
   margin-top: 14px;

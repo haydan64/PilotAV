@@ -546,38 +546,68 @@ submit("patch", async (p) => {
           p.profile.split(",").length);
   }
 });
-$("cancelLabel").onclick = () => $("labelDialog").close();
-$("labelFixtures").onclick = () => {
-  if (!selection.length || state.user !== "operator") return;
-  // A linked Magic Sheet may change the selection while the dialog is open.
-  const ids = selection.slice(),
-    rev = state.rev,
-    input = $("newLabel");
-  const labels = new Set(ids.map((id) => state.show.patch.fixtures[id].label));
-  const mixed = labels.size > 1;
-  $("labelChannels").textContent = "Ch " + ids.join(", ");
-  $("labelError").textContent = "";
-  $("labelHint").textContent = mixed
-    ? "This replaces all selected labels."
-    : "Leave blank to clear the label.";
-  input.value = mixed ? "" : labels.values().next().value;
-  input.placeholder = mixed ? "Multiple labels" : "";
-  $("applyLabel").textContent =
-    ids.length === 1 ? "Apply" : "Apply to " + ids.length;
-  $("labelDialog").showModal();
-  input.select();
+function focusLabel() {
+  $("newLabel").scrollIntoView({ block: "nearest" });
+  $("newLabel").select();
+}
+$("labelFixtures").onclick = focusLabel;
+let labelKey = "";
+function drawLabelEditor() {
+  const ids = selection.length
+    ? selection.slice()
+    : state.locating
+      ? [state.locating]
+      : [];
+  const labels = ids.map((id) => state.show.patch.fixtures[id].label);
+  const key = JSON.stringify([state.name, ids, labels, state.user]);
+  $("addPatch").hidden = state.armed || state.user !== "operator";
+  $("patchLocked").hidden = !state.armed || state.user !== "operator";
+  if (key === labelKey) return;
+  labelKey = key;
+  const input = $("newLabel"),
+    save = $("applyLabel"),
+    feedback = $("labelFeedback");
+  const mixed = new Set(labels).size > 1;
+  $("labelChannels").textContent = ids.length
+    ? (selection.length ? "Ch " : "Locating Ch ") + ids.join(", ")
+    : "Select a fixture";
+  input.disabled = $("labelFixtures").disabled =
+    !ids.length || state.user !== "operator";
+  input.value = mixed ? "" : (labels[0] ?? "");
+  input.placeholder = mixed
+    ? "Multiple labels"
+    : ids.length
+      ? "Unlabeled"
+      : "Select a row first";
+  save.textContent =
+    ids.length > 1 ? "Save label for " + ids.length : "Save label";
+  save.disabled = true;
+  feedback.textContent = "";
+  input.oninput = () => {
+    save.disabled = input.disabled || (!mixed && input.value === labels[0]);
+    feedback.textContent = "";
+  };
   submit("labelForm", async () => {
+    if (save.disabled || labelKey !== key) return;
+    const label = input.value;
     if (
       mixed &&
-      !input.value &&
+      !label &&
       !confirm("Clear all " + ids.length + " fixture labels?")
     )
       return;
-    if (await send({ op: "labelFixtures", ids, label: input.value, rev }))
-      $("labelDialog").close();
-    else $("labelError").textContent = $("feedback").textContent;
+    const ok = await send({ op: "labelFixtures", ids, label });
+    if (ok) {
+      if (
+        ids.join(",") ===
+        (selection.length ? selection : [state.locating]).join(",")
+      )
+        feedback.textContent = label ? "Label updated" : "Label cleared";
+      tell("Updated label · Ch " + ids.join(", "));
+    } else if (labelKey === key)
+      feedback.textContent = $("feedback").textContent;
   });
-};
+}
 function patchFields() {
   const op = val("operation");
   const place = op === "repatch" || op === "duplicate";
@@ -756,7 +786,6 @@ function draw(changed, frameChanged = true) {
     release.textContent =
       (release.disabled ? "Locating Ch " : "End Locate · Ch ") + state.locating;
   $("mode").className = armed || obsActive ? "live" : "";
-  $("labelFixtures").disabled = !selection.length || user !== "operator";
   $("manage").disabled = armed || !selection.length || user !== "operator";
   updateSelectionLabels();
   $("last").textContent = user + " / " + state.last;
@@ -786,6 +815,7 @@ function draw(changed, frameChanged = true) {
   }
   if (view === "Magic") magic.draw();
   else if (view === "Fixtures") {
+    drawLabelEditor();
     if (!frameChanged) return;
     const ids = visible();
     $("total").textContent = ids.length + " fixtures";
@@ -1939,7 +1969,6 @@ document.addEventListener("keydown", (e) => {
     $("sceneDialog").open ||
     $("newTracks").open ||
     $("msCreate").open ||
-    $("labelDialog").open ||
     $("patchDialog").open ||
     $("blind").open ||
     $("question").open ||

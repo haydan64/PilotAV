@@ -99,62 +99,79 @@
               <div class="empty" id="empty">No fixtures patched</div>
             </div>
             <aside>
-              <h2>Patch fixtures</h2>
-              <form id="patch">
+              <form id="labelForm">
+                <h2 id="labelChannels">Select a fixture</h2>
                 <label
-                  >Label<input name="label" placeholder="Front wash"
+                  >Label<input id="newLabel" autocomplete="off" disabled
                 /></label>
-                <label
-                  >Profile<input
-                    name="profile"
-                    list="profiles"
-                    value="RGB"
-                    required
-                    title="Or enter a comma-separated slot list"
-                /></label>
-                <datalist id="profiles">
-                  <option>Dimmer</option>
-                  <option>RGB</option>
-                  <option>RGBW</option>
-                  <option>IRGB</option>
-                  <option>Mover</option>
-                </datalist>
-                <div class="pair">
-                  <label
-                    >First channel<input
-                      name="first"
-                      type="number"
-                      min="1"
-                      value="1"
-                      required /></label
-                  ><label
-                    >Count<input
-                      name="count"
-                      type="number"
-                      min="1"
-                      max="512"
-                      value="1"
-                      required
-                  /></label>
-                  <label
-                    >Universe<input
-                      name="universe"
-                      type="number"
-                      min="1"
-                      value="1"
-                      required /></label
-                  ><label
-                    >Address<input
-                      name="address"
-                      type="number"
-                      min="1"
-                      max="512"
-                      value="1"
-                      required
-                  /></label>
-                </div>
-                <button class="primary">Patch</button>
+                <button class="primary" id="applyLabel" disabled>
+                  Save label
+                </button>
+                <output id="labelFeedback" role="status"></output>
               </form>
+              <details id="addPatch">
+                <summary>Add new fixtures</summary>
+                <form id="patch">
+                  <label
+                    >New fixture label<input
+                      name="label"
+                      placeholder="Front wash"
+                  /></label>
+                  <label
+                    >Profile<input
+                      name="profile"
+                      list="profiles"
+                      value="RGB"
+                      required
+                      title="Or enter a comma-separated slot list"
+                  /></label>
+                  <datalist id="profiles">
+                    <option>Dimmer</option>
+                    <option>RGB</option>
+                    <option>RGBW</option>
+                    <option>IRGB</option>
+                    <option>Mover</option>
+                  </datalist>
+                  <div class="pair">
+                    <label
+                      >First channel<input
+                        name="first"
+                        type="number"
+                        min="1"
+                        value="1"
+                        required /></label
+                    ><label
+                      >Count<input
+                        name="count"
+                        type="number"
+                        min="1"
+                        max="512"
+                        value="1"
+                        required
+                    /></label>
+                    <label
+                      >Universe<input
+                        name="universe"
+                        type="number"
+                        min="1"
+                        value="1"
+                        required /></label
+                    ><label
+                      >Address<input
+                        name="address"
+                        type="number"
+                        min="1"
+                        max="512"
+                        value="1"
+                        required
+                    /></label>
+                  </div>
+                  <button class="primary">Patch new fixtures</button>
+                </form>
+              </details>
+              <small id="patchLocked" hidden
+                >Disarm to add or repatch fixtures.</small
+              >
               <h2>Groups</h2>
               <form id="group">
                 <div class="row">
@@ -730,19 +747,6 @@
           <strong id="batchTotal"></strong><span class="space"></span
           ><button type="button" id="batchCancel">Cancel</button
           ><button class="primary" id="batchAdd" type="submit">Add</button>
-        </div>
-      </form>
-    </dialog>
-    <dialog id="labelDialog">
-      <form id="labelForm">
-        <h2>Edit fixture label</h2>
-        <output id="labelChannels"></output>
-        <label>Label<input id="newLabel" autocomplete="off" /></label>
-        <small id="labelHint"></small>
-        <output id="labelError" class="err"></output>
-        <div class="row">
-          <button class="primary" id="applyLabel">Apply</button>
-          <button type="button" id="cancelLabel">Cancel</button>
         </div>
       </form>
     </dialog>
