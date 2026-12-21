@@ -127,3 +127,20 @@ assert.equal(
   snapTrim({ ...show, position: 5.19 }, 0, 0, "left", 5.18, 48, false).guide,
   5.19,
 );
+
+const withPlayback = {
+  ...timeline,
+  playback: [{ clips: [{ start: 44, length: 6 }] }],
+};
+assert.equal(snapTimeline(withPlayback, 50.1, 48, { marker: true }).edge, 50);
+assert.equal(snapTimeline(withPlayback, 42.1, 48, { length: 2 }).start, 42);
+assert.equal(
+  snapTimeline(withPlayback, 42.1, 48, { length: 2, bypass: true }).start,
+  42.1,
+);
+assert.equal(
+  snapTimeline(withPlayback, 44.1, 48, {
+    exclude: withPlayback.playback[0].clips[0],
+  }).edge,
+  null,
+);

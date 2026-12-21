@@ -79,26 +79,6 @@ async function launch(role, opts) {
     );
     await desk.click('[data-page="Playback"]');
 
-    await desk.click('[data-page="Timeline"]');
-    await desk.click("#mediaOpen");
-    await desk.waitForSelector("#mediaList option", { state: "attached" });
-    await desk.selectOption("#mediaList", { index: 0 });
-    await desk.fill("#mediaStart", "9.45");
-    await desk.click("#mediaSave");
-    await desk.waitForSelector("[data-media]").catch(async (e) => {
-      console.log(
-        await desk.evaluate(() => [
-          mediaEdit,
-          $("mediaMsg").textContent,
-          $("feedback").textContent,
-          $("mediaLength").value,
-          $("mediaList").selectedIndex,
-          view,
-        ]),
-      );
-      throw e;
-    });
-    await edit("transport", { mode: "seek", position: 23.45 });
     const local = await launch("playback", {
       PILOTAV_CACHE: root + "/cache",
       PILOTAV_PLAYBACK_PORT: "0",
@@ -137,7 +117,49 @@ async function launch(role, opts) {
     await row.locator("[data-route]").click();
     await desk.fill("#answer", "Program");
     await desk.click('#question [value="ok"]');
+    await lobby.waitForFunction(() => data?.clock?.output === "Program");
+    await desk.click('[data-page="Timeline"]');
+    await desk.click("#mediaOpen");
+    const devices = await api("playback/link");
+    await desk.selectOption(
+      ".batchTarget select",
+      devices.find((d) => d.name === "Stage").id,
+    );
+    await desk.click("#batchAdd");
+    await desk.waitForSelector("[data-engine]");
+    assert.equal(await desk.locator("[data-media]").count(), 0);
+    await desk.click("[data-add-media]");
+    await desk.waitForSelector("#mediaList option", { state: "attached" });
+    assert.equal(await desk.isVisible("#mediaOutput"), false);
+    await desk.fill("#mediaStart", "9.45");
+    await desk.click("#mediaSave");
+    await desk.waitForSelector("[data-media]");
+    await desk.click("[data-add-media]");
+    await desk.waitForSelector("#mediaList option", { state: "attached" });
+    await desk.fill("#mediaLength", "5");
+    await desk.click("#mediaSave");
+    await desk.waitForSelector('[data-engine="0"] [data-media="1"]');
+    const programmed = (await api("state")).show.timelines[0].playback;
+    assert.deepEqual(
+      programmed[0].clips.map((c) => c.start),
+      [0, 9.45],
+    );
+    await edit("transport", { mode: "seek", position: 23.45 });
+    await lobby.waitForFunction(() => data?.clock?.position === 23.45);
+    assert.equal(await lobby.evaluate(() => data.clock.clips.length), 0);
+    await desk.waitForFunction(() => current()?.position === 23.45);
+    await desk.click("#addTrack");
+    await desk.selectOption('[aria-label="Track type"]', "playback");
+    await desk.click("#batchAdd");
+    await desk.waitForSelector('[data-engine="1"]');
+    await desk.click('[data-engine="1"] [data-add-media]');
+    await desk.waitForSelector("#mediaList option", { state: "attached" });
+    assert.equal(await desk.inputValue("#mediaStart"), "23.45");
+    await desk.fill("#mediaStart", "9.45");
+    await desk.click("#mediaSave");
+    await desk.waitForSelector('[data-engine="1"] [data-media]');
     await lobby.waitForFunction(() => data?.clock?.clips?.[0]?.ready);
+    await desk.click('[data-page="Playback"]');
     await lobby.check("#mute");
     await lobby.click("#start");
     await lobby.waitForFunction(() => Math.abs(report.frame - 14) < 0.04);

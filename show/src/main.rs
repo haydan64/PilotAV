@@ -347,7 +347,12 @@ enum Action {
         number: u32,
         id: u32,
     },
+    RemovePlayback {
+        index: usize,
+        engine: usize,
+    },
     Media {
+        engine: Option<usize>,
         index: usize,
         slot: Option<usize>,
         clip: Option<MediaClip>,
@@ -362,6 +367,8 @@ enum Action {
     },
     Tracks {
         index: usize,
+        #[serde(default)]
+        playback: Vec<PlaybackTrack>,
         targets: Vec<String>,
         before: Option<usize>,
         obs: bool,
@@ -613,8 +620,33 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 }],
             });
         }
-        Media { index, slot, clip } => {
-            let clips = &mut s.timelines.get_mut(*index).ok_or("Timeline missing")?.media;
+        RemovePlayback { index, engine } => {
+            let tracks = &mut s
+                .timelines
+                .get_mut(*index)
+                .ok_or("Timeline missing")?
+                .playback;
+            if *engine >= tracks.len() {
+                return Err("Playback track missing".into());
+            }
+            tracks.remove(*engine);
+        }
+        Media {
+            index,
+            slot,
+            clip,
+            engine,
+        } => {
+            let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
+            let clips = if let Some(i) = engine {
+                &mut t
+                    .playback
+                    .get_mut(*i)
+                    .ok_or("Playback track missing")?
+                    .clips
+            } else {
+                &mut t.media
+            };
             match (slot, clip) {
                 (Some(i), _) if *i >= clips.len() => return Err("Media clip missing".into()),
                 (Some(i), Some(c)) => clips[*i] = c.clone(),
@@ -623,6 +655,9 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 }
                 (None, Some(c)) => clips.push(c.clone()),
                 _ => return Err("Select media".into()),
+            }
+            if engine.is_some() {
+                clips.sort_by(|a, b| a.start.total_cmp(&b.start));
             }
         }
         Timeline { name } => s.timelines.push(automation::Timeline {
@@ -729,11 +764,14 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
         Tracks {
             index,
             targets,
+            playback,
             before,
             obs,
         } => {
             let t = s.timelines.get_mut(*index).ok_or("Timeline missing")?;
-            if targets.len() + usize::from(*obs) > 1024 || (targets.is_empty() && !*obs) {
+            if !(1..=1024).contains(&(targets.len() + playback.len() + usize::from(*obs)))
+                || playback.iter().any(|p| !p.clips.is_empty())
+            {
                 return Err("Choose 1–1024 tracks".into());
             }
             if *obs {
@@ -761,6 +799,7 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                     clips: vec![],
                 });
             }
+            t.playback.extend_from_slice(playback);
             t.tracks.splice(position..position, additions);
         }
         Track { index, target } => s
@@ -1104,6 +1143,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                     | ObsTrack { .. }
                     | Clip { .. }
                     | Media { .. }
+                    | RemovePlayback { .. }
                     | Timeline { .. }
                     | Markers { .. }
                     | MainClock { .. }

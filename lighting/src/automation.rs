@@ -375,8 +375,17 @@ impl MediaClip {
             && (0.0..=1.).contains(&self.opacity)
     }
 }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PlaybackTrack {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub clips: Vec<MediaClip>,
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Timeline {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub playback: Vec<PlaybackTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media: Vec<MediaClip>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -391,6 +400,11 @@ pub struct Timeline {
     pub markers: Vec<Marker>,
 }
 impl Timeline {
+    pub fn media_clips(&self) -> impl Iterator<Item = &MediaClip> {
+        self.media
+            .iter()
+            .chain(self.playback.iter().flat_map(|track| &track.clips))
+    }
     pub fn advance(&mut self, dt: f64, next: bool) {
         self.advance_to(dt, next, 0., self.master);
     }
@@ -418,7 +432,7 @@ impl Timeline {
             .iter()
             .filter_map(|t| t.clips.last())
             .map(Clip::end)
-            .chain(self.media.iter().map(|c| c.start + c.length))
+            .chain(self.media_clips().map(|c| c.start + c.length))
             .fold(media_end, f64::max)
             .max(self.markers.last().map_or(0., |m| m.time));
         // A delayed tick can cross several non-stopping markers.
@@ -525,7 +539,29 @@ impl Show {
             {
                 return Err("Check timeline name, position and marker order".into());
             }
-            if t.media.len() > 512 || t.media.iter().any(|c| !c.valid()) {
+            let mut receivers = BTreeSet::new();
+            if t.playback.len() > 128
+                || t.playback.iter().any(|tr| {
+                    tr.name.trim().is_empty()
+                        || tr.name.len() > 256
+                        || tr.id.is_empty()
+                        || tr.id.len() > 64
+                        || !receivers.insert(&tr.id)
+                })
+            {
+                return Err("Choose a different Playback Engine for each track".into());
+            }
+            if t.playback.iter().any(|tr| {
+                tr.clips
+                    .windows(2)
+                    .any(|pair| pair[0].start + pair[0].length > pair[1].start + 1e-8)
+            }) {
+                return Err(
+                    "Clips overlap on this Playback Engine. Choose an empty time or trim the clip."
+                        .into(),
+                );
+            }
+            if t.media_clips().count() > 512 || t.media_clips().any(|c| !c.valid()) {
                 return Err("Invalid media clip, fade, level or output".into());
             }
             if t.obs_track

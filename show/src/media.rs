@@ -122,7 +122,7 @@ async fn library(State(a): State<Shared>, h: HeaderMap) -> Api {
                 d.show
                     .timelines
                     .iter()
-                    .filter(|t| t.media.iter().any(|c| c.hash == hash))
+                    .filter(|t| t.media_clips().any(|c| c.hash == hash))
                     .map(|t| &t.name)
                     .collect::<Vec<_>>()
             );
@@ -270,14 +270,19 @@ fn collect(
     budget: &mut usize,
 ) -> Result<(), String> {
     *budget = budget
-        .checked_sub(1 + t.media.len())
+        .checked_sub(1 + t.media_clips().count())
         .ok_or("Too many playback layers")?;
-    for c in &t.media {
+    let shared = t.media.iter().map(|c| (None, c));
+    let direct = t
+        .playback
+        .iter()
+        .flat_map(|tr| tr.clips.iter().map(|c| (Some(&tr.id), c)));
+    for (receiver, c) in shared.chain(direct) {
         let start = origin + c.start;
         let lo = start.max(window.0);
         let hi = (start + c.length).min(window.1);
         if lo < hi {
-            clips.push(json!({"clip":c,"start":start,"from":lo,"until":hi}))
+            clips.push(json!({"receiver":receiver,"clip":c,"start":start,"from":lo,"until":hi}))
         }
     }
     for tr in &t.tracks {
@@ -373,7 +378,17 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
     if !released && let Some(t) = t {
         collect(&d.show, t, 0., (0., f64::MAX), &mut clips, &mut 1024).map_err(bad)?
     }
-    clips.retain(|x| x["clip"]["output"] == output);
+    // Resolve direct tracks before the named-feed filter used by older players.
+    clips.retain_mut(|x| {
+        if x["receiver"].is_null() {
+            return x["clip"]["output"] == output;
+        }
+        if x["receiver"] != id {
+            return false;
+        }
+        x["clip"]["output"] = json!(output);
+        true
+    });
     let payload=json!({"output":output,"clips":clips,"position":t.map_or(0.,|t|t.position),"playing":t.is_some_and(|t|t.playing),"revision":d.rev,"stop":stop,"released":released}).to_string();
     drop(d);
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();

@@ -1761,3 +1761,34 @@ nav {
 nav button {
   white-space: nowrap;
 }
+
+.playerLane > b {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+.playerLane > b strong {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.playerLane > b button {
+  position: static;
+  padding: 0 5px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.playerLane small {
+  position: absolute;
+  top: 15px;
+  color: #93a69e;
+  pointer-events: none;
+}
+.playerLane [data-media] {
+  cursor: grab;
+  padding: 0 8px;
+}
+.playerLane [data-media]:hover {
+  border-color: var(--amber);
+}

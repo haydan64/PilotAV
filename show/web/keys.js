@@ -107,6 +107,7 @@ function snapTimeline(
   {
     length = 0,
     destination,
+    player,
     exclude,
     bypass = false,
     scene = false,
@@ -152,6 +153,9 @@ function snapTimeline(
   const local = timeline.tracks[destination];
   if (local) lane(local, true);
   for (const track of timeline.tracks) if (track !== local) lane(track, false);
+  for (const [i, tr] of (timeline.playback || []).entries())
+    lane(tr, i === player);
+  if (timeline.media) lane({ clips: timeline.media }, false);
   // OBS scenes run to the next scene. The final scene has no fixed end.
   if (!scene) for (const c of timeline.obs_track?.clips ?? []) point(c.start);
   return { start, edge };

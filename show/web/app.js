@@ -1518,7 +1518,7 @@ function renderTimeline(changed) {
             10
         : 0,
     );
-    for (const tr of t.tracks)
+    for (const tr of [...t.tracks, ...(t.playback || [])])
       for (const c of tr.clips)
         duration = Math.max(duration, c.start + c.length + 10);
     for (const c of t.media || [])
@@ -1550,6 +1550,18 @@ function renderTimeline(changed) {
     html += timelineCues.flags(t, l, z);
     html += "</div>";
     $("mediaOpen").disabled = state.user !== "operator";
+    for (const [i, tr] of (t.playback || []).entries()) {
+      html += lane(
+        `<strong title="Playback Engine · ${esc(tr.name)}">${esc(tr.name)}</strong><button type="button" data-add-media title="Add clip at playhead" ${state.user === "operator" ? "" : "disabled"}>+ Clip</button>`,
+        "mediaLane playerLane",
+        `data-engine="${i}"`,
+      );
+      if (!tr.clips.length)
+        html += `<small style="left:${l + 16}px">Click to add a clip</small>`;
+      for (const [j, c] of tr.clips.entries())
+        html += `<button data-media="${j}" draggable="${state.user === "operator"}" style="left:${l + c.start * z}px;width:${Math.max(3, c.length * z - 1)}px" title="${esc(c.name)} · ${c.start.toFixed(3)} s · ${c.length.toFixed(3)} s">${esc(c.name)}</button>`;
+      html += "</div>";
+    }
     for (const [i, c] of (t.media || []).entries()) {
       html +=
         lane(
@@ -1712,6 +1724,18 @@ function renderTimeline(changed) {
 }
 let drag = null;
 $("roll").ondragstart = (e) => {
+  const media = e.target.closest("[data-engine] [data-media]");
+  if (media) {
+    drag = {
+      engine: +media.closest("[data-engine]").dataset.engine,
+      slot: +media.dataset.media,
+      index: index(),
+      rev: state.rev,
+      dx: e.clientX - media.getBoundingClientRect().left,
+    };
+    e.dataTransfer.setData("text/plain", "PilotAV media clip");
+    return;
+  }
   if (e.target.closest(".trackLane > b")) {
     if (state.user !== "operator") return e.preventDefault();
     drag = {
@@ -1789,7 +1813,39 @@ function sceneDrop(e, lane, d) {
   );
   return snapTimeline(current(), raw, zoom, { scene: true, bypass: e.ctrlKey });
 }
+function playerDrop(e, d) {
+  const lane = e.target.closest("[data-engine]");
+  if (
+    !lane ||
+    +lane.dataset.engine !== d.engine ||
+    d.index !== index() ||
+    d.rev !== state.rev
+  )
+    return;
+  const c = current().playback[d.engine].clips[d.slot],
+    zoom = num("zoom");
+  const raw = Math.max(
+    0,
+    Math.round(
+      ((e.clientX - lane.getBoundingClientRect().left - num("labels") - d.dx) *
+        1000) /
+        zoom,
+    ) / 1000,
+  );
+  const { start, edge } = snapTimeline(current(), raw, zoom, {
+    length: c.length,
+    exclude: c,
+    bypass: e.ctrlKey,
+    player: d.engine,
+  });
+  return { clip: { ...c, start }, edge };
+}
 $("roll").ondragover = (e) => {
+  if (drag?.engine != null) {
+    e.preventDefault();
+    showSnapLine(playerDrop(e, drag)?.edge);
+    return;
+  }
   if (drag) e.preventDefault();
   if (drag?.scene != null) {
     const lane = e.target.closest(".obsLane");
@@ -1812,6 +1868,21 @@ $("roll").ondrop = (e) => {
   showSnapLine(null);
   $("snapGuide")?.remove();
   e.preventDefault();
+  if (drag?.engine != null) {
+    const d = drag,
+      result = playerDrop(e, d);
+    drag = null;
+    if (result)
+      send({
+        op: "media",
+        index: d.index,
+        rev: d.rev,
+        engine: d.engine,
+        slot: d.slot,
+        clip: result.clip,
+      });
+    return;
+  }
   if (drag?.row != null) {
     const d = drag,
       lane = e.target.closest("[data-tr]");
@@ -1959,6 +2030,24 @@ $("roll").onlostpointercapture = () => {
 };
 $("roll").onclick = (e) => {
   const media = e.target.closest("[data-media]");
+  const player = e.target.closest("[data-engine]");
+  if (player) {
+    const engine = +player.dataset.engine;
+    if (media) return openMedia(+media.dataset.media, engine);
+    if (e.target.closest("[data-add-media]"))
+      return openMedia(undefined, engine);
+    if (e.target.closest("b"))
+      return openTimelineMenu(e.target, e.clientX, e.clientY);
+    const start = Math.max(
+      0,
+      Math.round(
+        ((e.clientX - player.getBoundingClientRect().left - num("labels")) *
+          1000) /
+          num("zoom"),
+      ) / 1000,
+    );
+    return openMedia(undefined, engine, start);
+  }
   if (media) return openMedia(+media.dataset.media);
   const lane = e.target.closest(".lane");
   if (
@@ -2067,11 +2156,13 @@ function installTrackDialog() {
     timeline,
     revision,
     firstTrack;
+  let receivers = [];
   const kinds = [
     ["channel", "Channel"],
     ["group", "Group"],
     ["shared", "Shared target"],
     ["timeline", "Nested timeline"],
+    ["playback", "Playback Engine"],
     ["obs", "OBS program"],
   ];
   function addRow(kind = "channel", target = "") {
@@ -2113,6 +2204,30 @@ function installTrackDialog() {
             .filter((_, i) => i !== timeline)
             .map((t) => new Option(t.name, t.name)),
         );
+      } else if (type.value === "playback") {
+        input = document.createElement("select");
+        const used = state.show.timelines[timeline]?.playback || [];
+        const available = receivers.filter(
+          (r) => !used.some((t) => t.id === r.id),
+        );
+        if (!available.length)
+          input.add(
+            new Option(
+              receivers.length ? "Already on timeline" : "No claimed engines",
+              "",
+            ),
+          );
+        for (const r of available)
+          input.add(
+            new Option(
+              r.name +
+                " · " +
+                (r.online ? "Online" : "Offline") +
+                " · " +
+                r.id.slice(0, 6),
+              r.id,
+            ),
+          );
       } else if (type.value === "obs") {
         input.disabled = true;
         input.value = "Program media";
@@ -2129,7 +2244,7 @@ function installTrackDialog() {
       input.required = true;
       input.setAttribute("aria-label", "Track target");
       field.replaceChildren(type.value === "group" ? "Group" : "Target", input);
-      count.disabled = type.value === "obs";
+      count.disabled = ["obs", "playback"].includes(type.value);
       if (count.disabled) count.value = 1;
     }
     type.onchange = () => {
@@ -2144,7 +2259,8 @@ function installTrackDialog() {
     rows.append(row);
   }
   function preview() {
-    const targets = [];
+    const targets = [],
+      playback = [];
     let obs = 0,
       problem = "",
       total = 0;
@@ -2158,7 +2274,19 @@ function installTrackDialog() {
       total += n;
       if (!Number.isInteger(n) || n < 1 || total > 1024)
         error = "Choose 1–1024 tracks per batch";
-      else if (kind === "obs") {
+      else if (kind === "playback") {
+        const device = receivers.find((d) => d.id === value);
+        if (!device)
+          error = receivers.length
+            ? "No other engines available"
+            : "Claim an engine in Playback first";
+        else if (playback.some((t) => t.id === value))
+          error = "Choose a different engine";
+        else {
+          playback.push({ id: device.id, name: device.name });
+          note = "Starts empty · Add clips on the lane";
+        }
+      } else if (kind === "obs") {
         if (++obs > 1 || state.show.timelines[timeline]?.obs_track)
           error = "Only one OBS track per timeline";
         note = "Starts at zero · off until enabled";
@@ -2210,7 +2338,7 @@ function installTrackDialog() {
     $("batchTotal").textContent = total + " track" + (total === 1 ? "" : "s");
     $("batchAdd").disabled = !total || !!problem || busy;
     $("batchError").textContent = "";
-    return { targets, obs: !!obs };
+    return { targets, obs: !!obs, playback };
   }
   rows.oninput = preview;
   $("batchMore").onclick = () => {
@@ -2225,13 +2353,20 @@ function installTrackDialog() {
   };
   $("batchCancel").onclick = () => dialog.close();
   $("addTrack").onclick = () => openTracks();
-  async function openTracks(before) {
+  $("mediaOpen").onclick = () => openTracks(undefined, true);
+  async function openTracks(before, playerOnly = false) {
     if (!current() || dialog.open) return;
     timeline = index();
     revision = state.rev;
     firstTrack = before ?? current().tracks.length;
-    selected = selection.slice();
-    const expression = val("cmd");
+    selected = playerOnly ? [] : selection.slice();
+    receivers = [];
+    try {
+      receivers = (await api("playback/link")).filter((d) => d.claimed);
+    } catch (e) {
+      if (playerOnly) return tell(e.message, true);
+    }
+    const expression = playerOnly ? "" : val("cmd");
     if (
       expression &&
       /^(?:\d+|group\b|all\b|[+-])/i.test(expression) &&
@@ -2250,7 +2385,8 @@ function installTrackDialog() {
     $("tracksTimeline").textContent = current().name;
     rows.replaceChildren();
     const group = /^group\s+(\d+)$/i.exec(expression);
-    if (group) addRow("group", String(Number(group[1])));
+    if (playerOnly) addRow("playback");
+    else if (group) addRow("group", String(Number(group[1])));
     else if (selected.length)
       for (const id of selected) addRow("channel", String(id));
     else addRow();
@@ -2430,7 +2566,37 @@ function openTimelineMenu(target, x, y) {
       renderTimeline(true);
     }
   }
-  if (lane?.classList.contains("obsSource")) {
+  if (lane?.hasAttribute("data-engine")) {
+    const engine = +lane.dataset.engine,
+      tr = t.playback[engine],
+      clip = target.closest("[data-media]");
+    section("Playback · " + tr.name);
+    if (clip)
+      item(
+        "Edit clip…",
+        () => openMedia(+clip.dataset.media, engine),
+        operator,
+      );
+    item("Add clip here…", () => openMedia(undefined, engine, time), operator);
+    item("Add tracks…", () => $("addTrack").click(), operator);
+    item(
+      "Remove playback track",
+      async () => {
+        if (
+          await ask(
+            "Remove " +
+              tr.name +
+              " and its " +
+              tr.clips.length +
+              " clips from this timeline?",
+          )
+        )
+          await send({ op: "removePlayback", index: ti, rev, engine });
+      },
+      operator,
+      true,
+    );
+  } else if (lane?.classList.contains("obsSource")) {
     obsEditor.menu(target, section, item);
   } else if (lane?.classList.contains("obsLane")) {
     section("OBS · Program media");
@@ -2602,6 +2768,11 @@ function openTimelineMenu(target, x, y) {
         operator,
       );
     item("New tracks…", () => $("addTrack").click(), operator && !!t);
+    item(
+      "Add shared output clip…",
+      () => openMedia(undefined, undefined, time),
+      operator && !!t,
+    );
     item("New timeline…", () => $("addTime").click(), operator);
     item(
       "Undo",
@@ -3838,7 +4009,7 @@ function drawLibrary() {
           f.used.join(", ") || "Unused",
         ]),
       )
-    : "<p>No matching media. Upload a file here, then choose + Media clip in Timeline.</p>";
+    : "<p>No matching media. Upload a file here, then add a clip on a Playback track.</p>";
 }
 function updateOutputs(devices) {
   const names = new Set([
@@ -3946,13 +4117,16 @@ $("mediaDevices").onclick = async (e) => {
     manageError(e);
   }
 };
-async function openMedia(slot) {
+async function openMedia(slot, engine, start) {
   if (state.user !== "operator") return;
   const t = current(),
-    c = t?.media?.[slot];
-  mediaEdit = { slot, index: index(), rev: state.rev };
+    tr = t?.playback?.[engine],
+    c = (tr ? tr.clips : t?.media)?.[slot];
+  mediaEdit = { slot, engine, index: index(), rev: state.rev };
+  $("mediaOutput").closest("label").hidden = !!tr;
 
-  $("mediaTitle").textContent = c ? "Edit playback clip" : "Add media clip";
+  $("mediaTitle").textContent =
+    (c ? "Edit clip" : "Add clip") + " · " + (tr?.name || "Shared output");
   $("mediaSearch").value = "";
   $("mediaFile").value = "";
   $("mediaDelete").hidden = !c;
@@ -3960,7 +4134,7 @@ async function openMedia(slot) {
   $("mediaSave").textContent = c ? "Apply" : "Add clip";
   for (const [k, v] of Object.entries({
     Output: c?.output ?? "Program",
-    Start: c?.start ?? t?.position ?? 0,
+    Start: c?.start ?? start ?? t?.position ?? 0,
     Offset: c?.offset ?? 0,
     Length: c?.length ?? 0,
     In: c?.fade_in ?? 0,
@@ -3976,11 +4150,17 @@ async function openMedia(slot) {
   try {
     await loadMedia(c?.hash);
     if (c && !selectedFile()) mediaMessage("Missing file · upload " + c.name);
+    else if (!libraryFiles.length)
+      mediaMessage("Upload a file in Media first.");
+    else if (!c && libraryFiles.length === 1) {
+      $("mediaList").value = libraryFiles[0].hash;
+      $("mediaList").onchange();
+    }
   } catch (e) {
     mediaMessage(e.message);
   }
 }
-$("mediaOpen").onclick = () => openMedia();
+
 $("mediaClose").onclick = () => $("mediaDialog").close();
 $("mediaDialog").onclose = () => {
   mediaEdit = null;
@@ -4049,6 +4229,19 @@ $("mediaFile").onchange = async () => {
   }
 };
 async function saveMedia(clip) {
+  if (
+    clip &&
+    mediaEdit.engine != null &&
+    current()?.playback?.[mediaEdit.engine]?.clips.some(
+      (c, i) =>
+        i !== mediaEdit.slot &&
+        clip.start + clip.length > c.start + 1e-8 &&
+        c.start + c.length > clip.start + 1e-8,
+    )
+  )
+    return mediaMessage(
+      "Clips overlap. Choose an empty time or shorten this clip.",
+    );
   if (await send({ op: "media", ...mediaEdit, clip })) $("mediaDialog").close();
   else
     mediaMessage("Could not save. Check timing or reopen after other edits.");
