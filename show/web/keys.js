@@ -35,3 +35,60 @@ function oscillator(effect, hz, length) {
 }
 if (typeof module !== "undefined")
   module.exports = { copyRange, pasteRange, oscillator };
+
+// Trimming reveals the original source again when pulled back out. Beyond
+// source zero, shift lighting keys together to hold the initial value.
+function resizeClip(clips, j, edge, at) {
+  const clip = clips[j],
+    end = clip.start + clip.length;
+  const previous = clips[j - 1],
+    next = clips[j + 1];
+  const min = Math.min(0.01, clip.length);
+  if (edge === "right") {
+    const stop = Math.min(
+      next?.start ?? Infinity,
+      Math.max(at, clip.start + min),
+    );
+    return { ...clip, length: stop - clip.start };
+  }
+  const start = Math.min(
+    end - min,
+    Math.max(previous ? previous.start + previous.length : 0, at),
+  );
+  const offset = clip.offset + (start - clip.start);
+  let keys = clip.keys;
+  if (offset < 0)
+    keys = Object.fromEntries(
+      Object.entries(keys).map(([p, list]) => [
+        p,
+        list.map((k) => ({ ...k, time: k.time - offset })),
+      ]),
+    );
+  return {
+    ...clip,
+    start,
+    offset: Math.max(0, offset),
+    length: end - start,
+    keys,
+  };
+}
+
+function setGraphKey(clip, param, which, time, value) {
+  const list = [...(clip.keys[param] || [])];
+  const local =
+    clip.offset + Math.max(0, Math.min(clip.length, time - clip.start));
+  const key = which ?? list.findIndex((k) => Math.abs(k.time - local) < 1e-7);
+  const point = { time: local, value, curve: list[key]?.curve ?? "Linear" };
+  if (key < 0) list.push(point);
+  else {
+    point.time = Math.max(
+      list[key - 1]?.time + 1e-7 || 0,
+      Math.min(local, list[key + 1] ? list[key + 1].time - 1e-7 : Infinity),
+    );
+    list[key] = point;
+  }
+  list.sort((a, b) => a.time - b.time);
+  return { ...clip, keys: { ...clip.keys, [param]: list } };
+}
+if (typeof module !== "undefined")
+  Object.assign(module.exports, { resizeClip, setGraphKey });

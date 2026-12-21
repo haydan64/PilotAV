@@ -1111,8 +1111,11 @@ all("[data-mode]").forEach(
 );
 for (const op of ["undo", "redo"])
   $(op).onclick = async () => {
+    const order = () =>
+      JSON.stringify(current()?.tracks.map((tr) => tr.target));
+    const previous = order();
     if (await send({ op })) {
-      expanded.clear();
+      if (previous !== order()) expanded.clear();
       resetClip();
       renderTimeline(true);
     }
@@ -1238,8 +1241,14 @@ $("delete").onclick = () => selectedClip && put(null, true);
 $("zoom").oninput = $("labels").oninput = () => renderTimeline(true);
 function interpolate(a, t) {
   if (!a?.length) return 100;
-  let i = a.findIndex((k) => k.time > t);
-  if (i < 0) return a.at(-1).value;
+  let i = 0,
+    hi = a.length;
+  while (i < hi) {
+    const mid = Math.floor((i + hi) / 2);
+    if (a[mid].time <= t) i = mid + 1;
+    else hi = mid;
+  }
+  if (i === a.length) return a.at(-1).value;
   if (!i) return a[0].value;
   const x = a[i - 1],
     y = a[i],
@@ -1324,7 +1333,10 @@ function renderTimeline(changed) {
       "><b>" +
       label +
       "</b>";
-    let html = lane("TIME  /  SEC", "ruler");
+    let html = lane(
+      '<button class="laneAdd" title="Add tracks">+ Tracks…</button>',
+      "ruler",
+    );
     for (
       let i = 0;
       i < duration;
@@ -1406,13 +1418,15 @@ function renderTimeline(changed) {
         '<small id="obsStatus"></small></output></div>';
     }
     t.tracks.forEach((tr, i) => {
+      const fixture = state.show.patch.fixtures[tr.target];
+      const label = fixture
+        ? "Ch " + tr.target + (fixture.label ? " · " + fixture.label : "")
+        : tr.target;
       html += lane(
-        '<button type="button" class="trackMenuButton" aria-haspopup="menu" aria-label="Track ' +
-          (i + 1) +
-          ' actions" title="Track actions">⋯</button>' +
-          (expanded.has(i) ? "▾ " : "▸ ") +
-          esc(tr.target),
-        "trackLane",
+        `<button class="grip" draggable="true" title="Drag to change priority" aria-label="Move track ${i + 1}">⠿</button>
+        ${tr.target.startsWith("@") ? "" : `<button class="caret" aria-expanded="${expanded.has(i)}" aria-label="Parameters for ${esc(tr.target)}">${expanded.has(i) ? "▾" : "▸"}</button>`}
+        <button class="trackMenuButton" draggable="true" aria-haspopup="menu" title="Track ${i + 1} · ${esc(label)} · Click for actions or drag to change priority"><small>#${i + 1}</small> ${esc(label)}</button>`,
+        "trackLane" + (num("track") === i ? " chosen" : ""),
         'data-tr="' + i + '"',
       );
       tr.clips.forEach((c, j) => {
@@ -1432,47 +1446,22 @@ function renderTimeline(changed) {
           Math.max(2, c.length * z - 2) +
           "px;background:" +
           paint(c) +
-          '"></button>';
+          '"><i data-edge="left" title="Drag start"></i><i data-edge="right" title="Drag end"></i></button>';
       });
       html += "</div>";
       if (expanded.has(i))
-        for (const k of new Set(tr.clips.flatMap((c) => Object.keys(c.keys)))) {
+        for (const k of trackParameters(i)) {
           html += lane(
-            esc(k),
+            '<button class="paramLabel" title="Select ' +
+              esc(k) +
+              ' for the brush">' +
+              esc(k) +
+              "</button>",
             "sub",
             'data-tr="' + i + '" data-param="' + esc(k) + '"',
           );
           tr.clips.forEach((c, j) => {
-            const keys = c.keys[k];
-            if (!keys) return;
-            const w = c.length * z,
-              pts = Array.from({ length: 81 }, (_, a) =>
-                [
-                  (a * w) / 80,
-                  48 - interpolate(keys, c.offset + (c.length * a) / 80) * 0.44,
-                ].join(","),
-              ).join(" ");
-            html +=
-              '<svg data-clip="' +
-              j +
-              '" width="' +
-              w +
-              '" style="left:' +
-              (l + c.start * z) +
-              'px"><polyline points="' +
-              pts +
-              '" stroke="#9bc6d4" fill="none"/>' +
-              keys
-                .map(
-                  (a) =>
-                    '<circle cx="' +
-                    (a.time - c.offset) * z +
-                    '" cy="' +
-                    (48 - a.value * 0.44) +
-                    '" r="4" fill="#efbd68"/>',
-                )
-                .join("") +
-              "</svg>";
+            html += `<svg data-clip="${j}" width="${c.length * z}" style="left:${l + c.start * z}px">${graph(c, k, z)}</svg>`;
           });
           html += "</div>";
         }
@@ -1513,6 +1502,16 @@ function renderTimeline(changed) {
 }
 let drag = null;
 $("roll").ondragstart = (e) => {
+  if (e.target.closest(".trackLane > b")) {
+    if (state.user !== "operator") return e.preventDefault();
+    drag = {
+      row: +e.target.closest(".lane").dataset.tr,
+      index: index(),
+      rev: state.rev,
+    };
+    e.dataTransfer.setData("text/plain", "PilotAV track");
+    return;
+  }
   const scene = e.target.closest("[data-scene]");
   if (scene) {
     drag = {
@@ -1537,12 +1536,36 @@ $("roll").ondragstart = (e) => {
   };
   e.dataTransfer.setData("text/plain", "PilotAV lighting clip");
 };
-$("roll").ondragend = () => (drag = null);
+function clearDrop() {
+  for (const el of all(".dropAbove,.dropBelow"))
+    el.classList.remove("dropAbove", "dropBelow");
+}
+$("roll").ondragend = () => {
+  drag = null;
+  clearDrop();
+};
 $("roll").ondragover = (e) => {
   if (drag) e.preventDefault();
+  if (drag?.row != null) {
+    clearDrop();
+    const lane = e.target.closest("[data-tr]");
+    if (lane && +lane.dataset.tr !== drag.row)
+      lane.classList.add(
+        +lane.dataset.tr > drag.row ? "dropBelow" : "dropAbove",
+      );
+  }
 };
 $("roll").ondrop = (e) => {
   e.preventDefault();
+  if (drag?.row != null) {
+    const d = drag,
+      lane = e.target.closest("[data-tr]");
+    drag = null;
+    clearDrop();
+    if (lane && d.index === index() && d.rev === state.rev)
+      moveTrack(d, +lane.dataset.tr);
+    return;
+  }
   if (drag?.scene != null) {
     const d = drag;
     drag = null;
@@ -1658,7 +1681,14 @@ async function scrubTo(e) {
 }
 $("roll").onpointerdown = (e) => {
   const lane = e.target.closest(".ruler");
-  if (!lane || e.button !== 0 || scrub || busy || state.user !== "operator")
+  if (
+    e.target.closest("b") ||
+    !lane ||
+    e.button !== 0 ||
+    scrub ||
+    busy ||
+    state.user !== "operator"
+  )
     return;
   e.preventDefault();
   $("roll").setPointerCapture(e.pointerId);
@@ -1689,7 +1719,17 @@ $("roll").onlostpointercapture = () => {
 $("roll").onclick = (e) => {
   const lane = e.target.closest(".lane");
   if (!lane || lane.classList.contains("obsLane")) return;
-  const menuButton = e.target.closest(".trackMenuButton");
+  if (e.target.closest(".laneAdd")) return $("addTrack").click();
+  if (e.target.closest(".trackLane > b") && !e.target.closest(".caret")) {
+    $("track").value = lane.dataset.tr;
+    resetClip();
+    for (const row of all(".trackLane"))
+      row.classList.toggle("chosen", row === lane);
+  }
+  const menuButton =
+    e.target.closest(".trackLane > b") && !e.target.closest(".caret")
+      ? lane.querySelector(".trackMenuButton")
+      : null;
   if (menuButton) {
     const rect = menuButton.getBoundingClientRect();
     openTimelineMenu(menuButton, rect.left, rect.bottom);
@@ -1706,7 +1746,17 @@ $("roll").onclick = (e) => {
     ) / 10,
   );
   if (lane.classList.contains("ruler")) return;
-  if (e.target.tagName === "B") {
+  if (lane.classList.contains("sub") && e.target.closest("b")) {
+    $("brushParam").value = lane.dataset.param;
+    $("track").value = i;
+    resetClip();
+    $("keys").replaceChildren();
+    addKey(lane.dataset.param);
+    return;
+  }
+  if (e.target.closest(".caret")) {
+    $("track").value = i;
+    resetClip();
     if (!expanded.delete(i)) expanded.add(i);
   } else if (clip) {
     const j = +clip.dataset.clip;
@@ -1885,11 +1935,12 @@ function installTrackDialog() {
     preview();
   };
   $("batchCancel").onclick = () => dialog.close();
-  $("addTrack").onclick = async () => {
+  $("addTrack").onclick = () => openTracks();
+  async function openTracks(before) {
     if (!current() || dialog.open) return;
     timeline = index();
     revision = state.rev;
-    firstTrack = current().tracks.length;
+    firstTrack = before ?? current().tracks.length;
     selected = selection.slice();
     const expression = val("cmd");
     if (
@@ -1917,17 +1968,29 @@ function installTrackDialog() {
     dialog.showModal();
     rows.scrollTop = 0;
     if (!$("batchAdd").disabled) $("batchAdd").focus();
-  };
+  }
+  $("addTrack").openBelow = openTracks;
   $("tracksForm").onsubmit = async (e) => {
     e.preventDefault();
     const batch = preview();
     if ($("batchAdd").disabled) return;
     $("batchAdd").disabled = true;
     if (
-      await send({ op: "tracks", index: timeline, rev: revision, ...batch })
+      await send({
+        op: "tracks",
+        index: timeline,
+        rev: revision,
+        before: firstTrack,
+        ...batch,
+      })
     ) {
       dialog.close();
       if (batch.targets.length) {
+        expanded = new Set(
+          [...expanded].map((i) =>
+            i >= firstTrack ? i + batch.targets.length : i,
+          ),
+        );
         $("track").value = firstTrack;
         resetClip();
         renderTimeline(true);
@@ -2085,6 +2148,7 @@ function openTimelineMenu(target, x, y) {
       toggleObs,
       operator,
     );
+    item("Add tracks…", () => $("addTrack").click(), operator);
     const sceneButton = target.closest("[data-scene]");
     if (sceneButton) {
       const j = +sceneButton.dataset.scene,
@@ -2103,6 +2167,38 @@ function openTimelineMenu(target, x, y) {
     item("Delete OBS track…", removeObs, operator, true);
   } else if (track) {
     if (clip) {
+      if (target.hasAttribute("data-key")) {
+        const param = lane.dataset.param,
+          n = +target.dataset.key;
+        const list = clip.keys[param];
+        section(param + " · " + list[n].value + "%");
+        const replaceKeys = (updated) => {
+          const keys = { ...clip.keys, [param]: updated };
+          if (!updated.length) delete keys[param];
+          applyGesture({
+            op: "clip",
+            index: ti,
+            rev,
+            track: i,
+            source: i,
+            remove: j,
+            clip: { ...clip, keys },
+          });
+        };
+        for (const curve of ["Linear", "Smooth", "Hold"])
+          item(
+            (curve === list[n].curve ? "✓ " : "") + curve,
+            () =>
+              replaceKeys(list.map((k, i) => (i === n ? { ...k, curve } : k))),
+            operator,
+          );
+        item(
+          "Delete keyframe",
+          () => replaceKeys(list.filter((_, i) => i !== n)),
+          operator && (list.length > 1 || Object.keys(clip.keys).length > 1),
+          true,
+        );
+      }
       section("Clip · " + clip.start.toFixed(2) + " s");
       item("Edit clip", selectClip);
       item("Copy clip", () => {
@@ -2139,7 +2235,7 @@ function openTimelineMenu(target, x, y) {
         operator && time > clip.start && time < clip.start + clip.length,
       );
       item("Delete clip", () => place(null, 0, j), operator, true);
-    } else {
+    } else if (!header) {
       section("At " + time.toFixed(2) + " s");
       item(
         "New clip here",
@@ -2163,13 +2259,14 @@ function openTimelineMenu(target, x, y) {
       );
     }
     section("Track " + (i + 1) + " · " + track.target);
+    item("Add tracks below…", () => $("addTrack").openBelow(i + 1), operator);
     item(
       expanded.has(i) ? "Collapse parameters" : "Expand parameters",
       () => {
         if (!expanded.delete(i)) expanded.add(i);
         renderTimeline(true);
       },
-      track.clips.some((c) => Object.keys(c.keys).length),
+      !track.target.startsWith("@"),
     );
     item("Change target…", () => editTrack("retarget"), operator);
     item("Duplicate track", () => editTrack("duplicate"), operator);
@@ -2354,3 +2451,266 @@ $("sceneForm").onsubmit = (e) => {
       scene: $("sceneChoice").value,
     });
 };
+
+function trackParameters(i) {
+  const names = state.trackParams[index()][i];
+  const order = [
+    "intensity",
+    "red",
+    "green",
+    "blue",
+    "white",
+    "amber",
+    "pan",
+    "tilt",
+  ];
+  const rank = (k) => (order.includes(k) ? order.indexOf(k) : order.length);
+  return [...names].sort((a, b) => rank(a) - rank(b));
+}
+function graph(c, k, z) {
+  const keys = c.keys[k];
+  if (!Array.isArray(keys)) return "";
+  const x = (a) => (a.time - c.offset) * z,
+    y = (v) => 48 - v * 0.44;
+  const points = [0, c.length];
+  for (const a of keys)
+    if (a.time >= c.offset && a.time <= c.offset + c.length)
+      points.push(a.time - c.offset);
+  const samples = Math.min(500, Math.ceil((c.length * z) / 3));
+  for (let i = 1; i < samples; i++) points.push((c.length * i) / samples);
+  points.sort((a, b) => a - b);
+  const line = points
+    .map((t) => t * z + "," + y(interpolate(keys, t + c.offset)))
+    .join(" ");
+  return (
+    '<polyline points="' +
+    line +
+    '" stroke="#9bc6d4" fill="none"/>' +
+    keys
+      .map((a, n) =>
+        x(a) < -1e-6 || x(a) > c.length * z + 1e-6
+          ? ""
+          : `<circle data-key="${n}" cx="${x(a)}" cy="${y(a.value)}" r="4"><title>${(c.start + a.time - c.offset).toFixed(3)} s · ${a.value.toFixed(1)}% · ${a.curve}</title></circle>`,
+      )
+      .join("")
+  );
+}
+async function moveTrack(d, to) {
+  if (d.row === to) return;
+  if (
+    state.playing[d.index] &&
+    !(await ask(
+      "Moving this track can change live output immediately. Move it?",
+    ))
+  )
+    return;
+  if (
+    await send({
+      op: "editTrack",
+      index: d.index,
+      rev: d.rev,
+      track: d.row,
+      edit: { mode: "moveTo", to },
+    })
+  ) {
+    const order = current().tracks.map((_, i) => i);
+    order.splice(to, 0, ...order.splice(d.row, 1));
+    expanded = new Set(
+      order.flatMap((old, i) => (expanded.has(old) ? [i] : [])),
+    );
+    $("track").value = to;
+    resetClip();
+    renderTimeline(true);
+    tell("Track moved · Higher tracks take priority");
+  }
+}
+async function applyGesture(edit) {
+  if (edit.index !== index() || edit.rev !== state.rev)
+    return tell("Timeline changed. Try again.", true);
+  if (
+    state.playing[edit.index] &&
+    !(await ask(
+      "Editing this playing timeline can change output immediately. Apply edit?",
+    ))
+  )
+    return;
+  if (await send(edit)) {
+    $("track").value = edit.track;
+    resetClip();
+    renderTimeline(true);
+  }
+}
+function installLaneEditing() {
+  const roll = $("roll");
+  let gesture;
+  const round = (x) => Math.round(x * 100) / 100;
+  function finish() {
+    gesture = null;
+    renderTimeline(true);
+  }
+  function update(e) {
+    const g = gesture;
+    if (!g || e.pointerId !== g.id) return;
+    const { lane, edge, clips, j, clip, z, element, param, key, edit } = g;
+    const dx = (e.clientX - g.x + roll.scrollLeft - g.scroll) / z;
+    if (edge) {
+      const at = round(clip.start + (edge === "right" ? clip.length : 0) + dx);
+      const next = resizeClip(clips, j, edge, at);
+      element.style.left = num("labels") + next.start * z + "px";
+      element.style.width = Math.max(2, next.length * z - 2) + "px";
+      element.style.background = paint(next);
+      edit.clip = next;
+      tell(
+        next.start.toFixed(2) +
+          " – " +
+          (next.start + next.length).toFixed(2) +
+          " s · " +
+          next.length.toFixed(2) +
+          " s",
+      );
+    } else if (g.cut) {
+      const time = round(g.time + dx),
+        end = clip.start + clip.length;
+      edit.clip =
+        time > clip.start && time < end
+          ? {
+              ...clip,
+              start: time,
+              length: end - time,
+              offset: clip.offset + (time - clip.start),
+            }
+          : null;
+      g.guide.style.left = num("labels") + time * z + "px";
+      tell("Cut · " + time.toFixed(2) + " s");
+    } else {
+      const origin = key == null ? null : clip.keys[param][key];
+      const time = origin
+        ? clip.start + origin.time - clip.offset + round(dx)
+        : round(g.time + dx);
+      const value = Math.max(
+        0,
+        Math.min(
+          100,
+          round(
+            origin
+              ? origin.value + (g.y - e.clientY) / 0.44
+              : (53 + lane.getBoundingClientRect().top - e.clientY) / 0.44,
+          ),
+        ),
+      );
+      edit.clip = setGraphKey(clip, param, key, time, value);
+      element.innerHTML = graph(edit.clip, param, z);
+      const pt = key == null ? null : edit.clip.keys[param][key];
+      tell(
+        param +
+          " · " +
+          (pt ? clip.start + pt.time - clip.offset : time).toFixed(2) +
+          " s · " +
+          value +
+          "%",
+      );
+    }
+  }
+  roll.addEventListener("pointerdown", (e) => {
+    const lane = e.target.closest("[data-tr]");
+    if (
+      !lane ||
+      e.button !== 0 ||
+      e.defaultPrevented ||
+      e.target.closest("b") ||
+      busy ||
+      gesture ||
+      state.user !== "operator"
+    )
+      return;
+    const track = +lane.dataset.tr,
+      clips = current().tracks[track].clips,
+      param = lane.dataset.param;
+    let element = e.target.closest("[data-clip]");
+    const cut = val("brushTool") === "cut",
+      edge = !cut && e.target.dataset.edge;
+    if (!cut && !edge && !param) return;
+    const z = num("zoom"),
+      time = Math.max(
+        0,
+        round(
+          (e.clientX - lane.getBoundingClientRect().left - num("labels")) / z,
+        ),
+      );
+    const j = element
+      ? +element.dataset.clip
+      : clips.findIndex((c) => time >= c.start && time < c.start + c.length);
+    let clip = clips[j];
+    if (!clip && cut) return;
+    e.preventDefault();
+    const edit = { op: "clip", index: index(), rev: state.rev, track };
+    if (clip && !cut) Object.assign(edit, { source: track, remove: j });
+    if (!clip) {
+      const next = clips.find((c) => c.start > time);
+      clip = {
+        start: time,
+        length: Math.min(
+          num("length") > 0 ? num("length") : 5,
+          next ? next.start - time : Infinity,
+        ),
+        offset: 0,
+        keys: {},
+      };
+      element = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      element.style.left = num("labels") + time * z + "px";
+      element.setAttribute("width", clip.length * z);
+      lane.append(element);
+    } else if (!element)
+      element = lane.querySelector('[data-clip="' + j + '"]');
+    const key = e.target.hasAttribute("data-key")
+      ? +e.target.dataset.key
+      : null;
+    const guide = document.createElement("i");
+    if (cut) {
+      guide.className = "cutGuide";
+      lane.append(guide);
+    }
+    gesture = {
+      id: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      scroll: roll.scrollLeft,
+      lane,
+      param,
+      clips,
+      clip,
+      j,
+      time,
+      key,
+      edge,
+      cut,
+      guide,
+      z,
+      element,
+      edit,
+    };
+    roll.setPointerCapture(e.pointerId);
+    update(e);
+  });
+  roll.addEventListener("pointermove", update);
+  roll.addEventListener("pointerup", (e) => {
+    if (gesture?.id !== e.pointerId) return;
+    update(e);
+    const { edit, key, x, y, edge, clip, j } = gesture;
+    finish();
+    if (!edit.clip) return tell("Cut inside a clip", true);
+    if ((key != null || edge) && e.clientX === x && e.clientY === y) {
+      loadClip(clip, edit.track, j);
+      renderTimeline(true);
+      return;
+    }
+    applyGesture(edit);
+  });
+  roll.addEventListener("lostpointercapture", (e) => {
+    if (gesture?.id === e.pointerId) finish();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (gesture && e.key === "Escape") finish();
+  });
+}
+installLaneEditing();

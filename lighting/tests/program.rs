@@ -60,6 +60,35 @@ fn clip(start: f64, length: f64, value: f64) -> Clip {
     }
 }
 #[test]
+fn top_track_wins_only_for_parameters_it_controls() {
+    let mut s = rig();
+    let track = |value| Track {
+        target: "21".into(),
+        clips: vec![clip(0., 10., value)],
+    };
+    let mut lower = track(70.);
+    lower.clips[0].keys.insert(
+        "red".into(),
+        vec![Key {
+            time: 0.,
+            value: 20.,
+            curve: Curve::Hold,
+        }],
+    );
+    s.timelines.push(Timeline {
+        name: "Act".into(),
+        playing: true,
+        tracks: vec![track(40.), lower],
+        ..Default::default()
+    });
+    s.validate().unwrap();
+    let before = s.evaluate().0;
+    assert_eq!(before[&21]["intensity"], 40.);
+    assert_eq!(before[&21]["red"], 20.);
+    s.timelines[0].tracks.swap(0, 1);
+    assert_eq!(s.evaluate().0[&21]["intensity"], 70.);
+}
+#[test]
 fn trim_overwrite_priority() {
     let mut s = rig();
     s.patch.groups.insert(1, vec![21]);

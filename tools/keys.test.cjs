@@ -18,3 +18,27 @@ assert.deepEqual(result.pan, sample.pan);
 assert.equal(sample.intensity[2].value, 20);
 assert.equal(oscillator("Strobe", 1, 2).keys.intensity[1].time, 0.5);
 assert.equal(oscillator("Pulse", 0, 2), null);
+
+const { resizeClip, setGraphKey } = require("../show/web/keys.js");
+const clip = { start: 4, offset: 1, length: 5, keys: sample };
+const extended = resizeClip([clip], 0, "left", 1);
+assert.equal(extended.offset, 0);
+assert.equal(extended.length, 8);
+assert.equal(extended.keys.pan[0].time, 5);
+assert.equal(clip.keys.pan[0].time, 3);
+const trimmed = resizeClip([clip], 0, "left", 6);
+assert.equal(trimmed.offset, 3);
+assert.deepEqual(resizeClip([trimmed], 0, "left", 4), clip);
+assert.equal(resizeClip([clip, { start: 11 }], 0, "right", 15).length, 7);
+assert.equal(
+  resizeClip([{ start: 1, length: 2 }, clip], 1, "left", 0).start,
+  3,
+);
+const drawn = setGraphKey(clip, "red", null, 5, 67);
+assert.deepEqual(drawn.keys.red, [{ time: 2, value: 67, curve: "Linear" }]);
+assert.equal(setGraphKey(drawn, "red", 0, 22, 87).keys.red[0].time, 6);
+assert.equal(
+  setGraphKey(clip, "intensity", 2, 5.2, 90).keys.intensity[2].curve,
+  "Hold",
+);
+assert.equal(setGraphKey(clip, "pan", null, 6, 20).keys.pan.length, 1);

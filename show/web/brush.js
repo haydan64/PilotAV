@@ -172,9 +172,17 @@ function installBrushes() {
     reset();
   }
   function mode() {
-    const active = tool.value !== "select",
+    const active = ["key", "effect"].includes(tool.value),
       effect = tool.value === "effect";
     $("brushBar").hidden = !active;
+    for (const b of all("[data-tool]"))
+      b.setAttribute("aria-pressed", String(b.dataset.tool === tool.value));
+    roll.classList.toggle("cutting", tool.value === "cut");
+    $("toolHint").hidden = active;
+    $("toolHint").textContent =
+      tool.value === "cut"
+        ? "Click a clip to split · Esc to finish"
+        : "Drag edges to trim · Expand ▸ to edit keys · Higher tracks win";
     roll.classList.toggle("painting", active);
     for (const node of all(".effectSetting")) node.hidden = !effect;
     preset.replaceChildren(
@@ -192,7 +200,12 @@ function installBrushes() {
     }
     settings();
   }
-  tool.onchange = mode;
+  for (const b of all("[data-tool]"))
+    b.onclick = () => {
+      tool.value = b.dataset.tool;
+      mode();
+    };
+  mode();
   preset.onchange = settings;
   $("brushDone").onclick = () => {
     tool.value = "select";
@@ -215,7 +228,7 @@ function installBrushes() {
   function candidate(e) {
     const lane = e.target.closest("[data-tr]");
     if (
-      tool.value === "select" ||
+      !roll.classList.contains("painting") ||
       !lane ||
       e.target.closest("b") ||
       state.user !== "operator"
@@ -360,7 +373,7 @@ function installBrushes() {
     )
       return;
     if (await send(action)) {
-      expanded.clear();
+      if (action.spread) expanded.clear();
       resetClip();
       if (!action.spread) expanded.add(s.track);
       renderTimeline(true);
