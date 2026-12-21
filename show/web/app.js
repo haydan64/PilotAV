@@ -342,6 +342,7 @@ async function send(action, sheet = val("sheet") || "Main") {
   if (!online || busy) return false;
   busy = true;
   const sentSelection = selection;
+  let seekOnly = false;
   try {
     const r = await api("action", {
       rev: action.rev ?? state.rev,
@@ -375,6 +376,16 @@ async function send(action, sheet = val("sheet") || "Main") {
       clearGeneratedCommand();
       shareSelection(true);
     }
+    // A successful seek changes no show structure. Request only the
+    // clock/frame delta unless another operator has edited since this seek.
+    if (
+      action.op === "transport" &&
+      action.mode === "seek" &&
+      r.rev === state.rev + 1
+    ) {
+      state.rev = r.rev;
+      seekOnly = true;
+    }
     tell(action.line || action.op + " · OK");
     return true;
   } catch (e) {
@@ -384,7 +395,7 @@ async function send(action, sheet = val("sheet") || "Main") {
   } finally {
     busy = false;
     while (reading) await new Promise((resolve) => setTimeout(resolve, 10));
-    await sync(true);
+    await sync(!seekOnly);
   }
 }
 $("login").onsubmit = async (e) => {
@@ -1053,7 +1064,7 @@ async function toggleObs() {
     await ask(
       "Enable live OBS control for " +
         t.name +
-        "? This can switch Program and move visible media immediately, even with lighting disarmed.",
+        "? This can switch Program and move visible media immediately, even with lighting disarmed. The link resumes after engine restarts until disabled.",
     )
   ) {
     return send({ op: "obs", index: i, rev });

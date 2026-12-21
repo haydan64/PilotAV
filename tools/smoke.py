@@ -233,6 +233,30 @@ def run(protocol, port, multicast=False):
             assert restored["values"] == s["values"] and not restored["armed"]
             edit("open", name="First", backup=False)
             assert request("state")["values"]["21"]["intensity"] == 99
+            if protocol == "sacn" and not multicast:
+                def restart():
+                    nonlocal proc, url, key
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                    proc = subprocess.Popen([exe], env=env, stdout=subprocess.PIPE, text=True)
+                    url = proc.stdout.readline().split()[1]
+                    key = request("login", dict(user="operator", password="operator-test"))["token"]
+                    return request("state")
+
+                edit("obsTrack", index=0, track=dict(start=10))
+                edit("obs", index=0)
+                edit("transport", index=0, mode="seek", position=-1, status=400)
+                edit("transport", index=0, mode="seek", position=112.875)
+                resumed = restart()
+                assert resumed["obs"]["timeline"] == "Act"
+                assert resumed["positions"] == [112.875] and resumed["playing"] == [False]
+                assert resumed["show"]["timelines"][0]["obs_track"] == {"start": 10}
+                assert not resumed["armed"]
+                edit("obs", index=None)
+                assert restart()["obs"]["timeline"] is None
+                edit("obs", index=0)
+                edit("arm", enable=False)
+                assert restart()["obs"]["timeline"] is None
             edit("logout")
             request("state", status=401)
             print(protocol, "multicast" if multicast else "unicast", "passed")

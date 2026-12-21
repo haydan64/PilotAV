@@ -102,6 +102,7 @@ struct App {
     directory: PathBuf,
     backup: PathBuf,
     files: Mutex<()>,
+    checkpoint: Mutex<obs::Checkpoint>,
     network: Network,
 }
 type Shared = Arc<App>;
@@ -676,6 +677,14 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     let mut selection = r.selection.clone();
     let mut remember = false;
     match &r.action {
+        // Transport changes only the clock. Avoid cloning and validating
+        // the whole rig under the playback lock on every pointer movement.
+        Transport { mode, position, .. } => {
+            if mode == "seek" && !position.is_some_and(|p| p.is_finite() && p >= 0.) {
+                return Err(bad("Invalid seek time".into()));
+            }
+            selection = edit(&mut d.show, &r).map_err(bad)?;
+        }
         Obs { index } => {
             let name = index
                 .map(|i| {
@@ -848,12 +857,16 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     d.cache = None;
     d.rev += 1;
     d.last = format!("{user} · edit {}", d.rev);
+    let rev = d.rev;
     let name = d.name.clone();
     drop(d);
     if remember {
         fs::write(a.directory.join("last"), name).map_err(|e| bad(e.to_string()))?
     }
-    Ok(Json(json!({"selection":selection})))
+    if let Err(e) = obs::checkpoint(a) {
+        eprintln!("OBS session: {e}");
+    }
+    Ok(Json(json!({"selection":selection,"rev":rev})))
 }
 #[derive(Deserialize)]
 struct SelectionQuery {
@@ -970,7 +983,7 @@ async fn main() {
         &fs::read_to_string(directory.join("last")).unwrap_or_else(|_| "Untitled".into()),
     );
     let p = storage::path(&directory, &name).unwrap();
-    let show = if p.exists() {
+    let mut show = if p.exists() {
         storage::read(&p).unwrap_or_else(|e| {
             eprintln!("Could not load {name}: {e}. Open backup manually.");
             Show::default()
@@ -1006,7 +1019,9 @@ async fn main() {
         .await
         .unwrap_or_else(|e| panic!("Cannot listen on {}: {e}", network.bind));
     network.bind = listener.local_addr().unwrap().to_string();
+    let obs = obs::restore(&directory, &name, &mut show);
     let a = Arc::new(App {
+        checkpoint: Mutex::default(),
         files: Mutex::new(()),
         desk: Mutex::new(Desk {
             show,
@@ -1016,7 +1031,7 @@ async fn main() {
             cache: None,
             timing: Timing::default(),
             armed: false,
-            obs: obs::SyncState::default(),
+            obs,
             status: "Sandbox".into(),
             frames: 0,
             last: String::new(),
@@ -1035,6 +1050,7 @@ async fn main() {
     );
     let run = a.clone();
     thread::spawn(move || engine(run, socket));
+    obs::start_checkpoints(a.clone());
     obs::start(a.clone());
     let auto = a.clone();
     thread::spawn(move || {

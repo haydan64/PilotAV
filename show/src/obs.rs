@@ -37,6 +37,100 @@ impl SyncState {
     }
 }
 
+// Local session state only. Never import OBS consent from a show archive.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Resume {
+    show: String,
+    timeline: String,
+    track: pilotav_lighting::automation::ObsTrack,
+    position: f64,
+}
+#[derive(Default)]
+pub(super) struct Checkpoint {
+    last: Option<(u64, f64)>,
+}
+const RESUME: &str = "obs-resume.json";
+pub(super) fn restore(
+    dir: &std::path::Path,
+    name: &str,
+    show: &mut pilotav_lighting::automation::Show,
+) -> SyncState {
+    let mut state = SyncState::default();
+    let path = dir.join(RESUME);
+    if !path.exists() {
+        return state;
+    }
+    let saved = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Resume>(&bytes).ok());
+    if let Some(saved) = saved
+        && saved.show == name
+        && let Some(i) = show.timelines.iter().position(|t| t.name == saved.timeline)
+    {
+        let mut candidate = show.clone();
+        let t = &mut candidate.timelines[i];
+        t.position = saved.position;
+        t.obs_track = Some(saved.track);
+        t.playing = false;
+        if candidate.validate().is_ok() {
+            *show = candidate;
+            state.select(Some(saved.timeline));
+            return state;
+        }
+    }
+    eprintln!("Ignoring invalid or unmatched OBS session");
+    let _ = std::fs::remove_file(path);
+    state
+}
+pub(super) fn checkpoint(app: &super::App) -> std::io::Result<()> {
+    // Serialize publishers, then re-read the latest desk state. A concurrent
+    // disarm must never be undone by a late timer write.
+    let mut cache = app.checkpoint.lock().unwrap();
+    let path = app.directory.join(RESUME);
+    let d = app.desk.lock().unwrap();
+    let Some(t) = d
+        .obs
+        .timeline
+        .as_ref()
+        .and_then(|name| d.show.timelines.iter().find(|t| &t.name == name))
+    else {
+        drop(d);
+        if cache.last.is_some() || path.exists() {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => cache.last = None,
+            }
+        }
+        return Ok(());
+    };
+    let key = (d.rev, t.position);
+    if cache.last == Some(key) {
+        return Ok(());
+    }
+    let resume = Resume {
+        show: d.name.clone(),
+        timeline: t.name.clone(),
+        track: t.obs_track.clone().expect("linked track"),
+        position: t.position,
+    };
+    drop(d);
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&resume)?)?;
+    std::fs::rename(tmp, path)?;
+    cache.last = Some(key);
+    Ok(())
+}
+pub(super) fn start_checkpoints(app: Shared) {
+    thread::spawn(move || {
+        loop {
+            thread::sleep(Duration::from_millis(250));
+            if let Err(e) = checkpoint(&app) {
+                eprintln!("OBS session: {e}")
+            }
+        }
+    });
+}
+
 type Result<T> = std::result::Result<T, String>;
 struct Client {
     ws: WebSocket<TcpStream>,
