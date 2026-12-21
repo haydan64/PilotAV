@@ -17,6 +17,7 @@ digest | 0.10.7 | MIT OR Apache-2.0
 equivalent | 1.0.3 | Apache-2.0 OR MIT
 form_urlencoded | 1.2.3 | MIT OR Apache-2.0
 futures-core | 0.3.34 | MIT OR Apache-2.0
+futures-sink | 0.3.34 | MIT OR Apache-2.0
 futures-task | 0.3.34 | MIT OR Apache-2.0
 futures-util | 0.3.34 | MIT OR Apache-2.0
 generic-array | 0.14.7 | MIT
@@ -32,6 +33,7 @@ hyper-util | 0.1.22 | MIT
 indexmap | 2.15.0 | Apache-2.0 OR MIT
 itoa | 1.0.19 | MIT OR Apache-2.0
 libc | 0.2.192 | MIT OR Apache-2.0
+libloading | 0.8.9 | ISC
 log | 0.4.35 | MIT OR Apache-2.0
 matchit | 0.8.4 | MIT AND BSD-3-Clause
 memchr | 2.8.4 | Unlicense OR MIT
@@ -65,16 +67,19 @@ thiserror | 2.0.21 | MIT OR Apache-2.0
 thiserror-impl | 2.0.21 | MIT OR Apache-2.0
 tokio | 1.55.0 | MIT
 tokio-macros | 2.7.2 | MIT
+tokio-util | 0.7.20 | MIT
 tower | 0.5.3 | MIT
 tower-layer | 0.3.3 | MIT
 tower-service | 0.3.3 | MIT
 tracing | 0.1.45 | MIT
 tracing-core | 0.1.37 | MIT
+try-lock | 0.2.5 | MIT
 tungstenite | 0.28.0 | MIT OR Apache-2.0
 typenum | 1.20.1 | MIT OR Apache-2.0
 unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0
 utf-8 | 0.7.6 | MIT OR Apache-2.0
 version_check | 0.9.5 | MIT/Apache-2.0
+want | 0.3.2 | MIT
 wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 windows-link | 0.101.0 | MIT OR Apache-2.0

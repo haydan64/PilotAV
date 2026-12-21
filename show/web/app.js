@@ -1520,6 +1520,8 @@ function renderTimeline(changed) {
     for (const tr of t.tracks)
       for (const c of tr.clips)
         duration = Math.max(duration, c.start + c.length + 10);
+    for (const c of t.media || [])
+      duration = Math.max(duration, c.start + c.length + 10);
     box.dataset.horizon = String(duration);
     const width = Math.min(16000000, l + duration * z);
     const lane = (label, cls = "", attr = "") =>
@@ -1546,6 +1548,19 @@ function renderTimeline(changed) {
       html += '<span style="left:' + (l + i * z + 4) + 'px">' + i + "s</span>";
     html += timelineCues.flags(t, l, z);
     html += "</div>";
+    $("mediaOpen").disabled = state.user !== "operator";
+    for (const [i, c] of (t.media || []).entries()) {
+      html +=
+        lane(
+          esc(c.output) +
+            " · " +
+            (c.audio_only ? "Audio" : "Video") +
+            " " +
+            (i + 1),
+          "mediaLane",
+        ) +
+        `<button data-media="${i}" style="left:${l + c.start * z}px;width:${Math.max(6, c.length * z)}px" title="Edit playback clip">${esc(c.name)}</button></div>`;
+    }
     if (t.obs_track) {
       const disabled = state.user !== "operator" ? "disabled" : "";
       const empty =
@@ -1942,6 +1957,8 @@ $("roll").onlostpointercapture = () => {
   scrub = null;
 };
 $("roll").onclick = (e) => {
+  const media = e.target.closest("[data-media]");
+  if (media) return openMedia(+media.dataset.media);
   const lane = e.target.closest(".lane");
   if (
     !lane ||
@@ -2007,6 +2024,7 @@ document.addEventListener("keydown", (e) => {
     $("timelineCue").open ||
     $("sheetKey").open ||
     $("embedDialog").open ||
+    $("mediaDialog").open ||
     $("sceneDialog").open ||
     $("newTracks").open ||
     $("msCreate").open ||
@@ -3769,3 +3787,213 @@ async function openSheetKey(track, j, param, n) {
   observer.observe(canvas);
   dialog.onclose = () => observer.disconnect();
 }
+
+let mediaEdit,
+  libraryFiles = [];
+const mediaMessage = (s) => ($("mediaMsg").textContent = s);
+const selectedFile = () =>
+  libraryFiles.find((f) => f.hash === val("mediaList"));
+function listMedia(hash) {
+  const found = libraryFiles.filter((f) =>
+    f.name.toLowerCase().includes(val("mediaSearch").toLowerCase()),
+  );
+  $("mediaList").replaceChildren(
+    ...found.map(
+      (f) =>
+        new Option(
+          f.name +
+            " · " +
+            f.duration.toFixed(3) +
+            " s · " +
+            (f.size / 1048576).toFixed(1) +
+            " MiB",
+          f.hash,
+        ),
+    ),
+  );
+  $("mediaList").value = hash || "";
+  $("mediaUsage").textContent = selectedFile()?.used?.length
+    ? "Used in " + selectedFile().used.join(", ")
+    : "";
+}
+async function loadMedia(hash) {
+  const m = await api("media");
+  libraryFiles = m.files.sort((a, b) => a.name.localeCompare(b.name));
+  listMedia(hash);
+  $("mediaDevices").textContent =
+    m.devices
+      .map(({ online, report: r }) =>
+        [
+          r.name,
+          r.output,
+          online ? r.transfer : "Offline",
+          r.renderer?.running ? "Output active" : "Standby",
+          r.renderer?.error,
+          r.renderer?.frame != null
+            ? "Frame " + r.renderer.frame.toFixed(3) + " s"
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      )
+      .join("\n") ||
+    (m.enabled ? "Waiting for Playback Engine" : "Disconnected");
+  $("mediaLink").textContent = m.enabled ? "Replace key" : "Enable playback";
+  $("mediaOff").disabled = !m.enabled;
+}
+async function openMedia(slot) {
+  if (state.user !== "operator") return;
+  const t = current(),
+    c = t?.media?.[slot];
+  mediaEdit = { slot, index: index(), rev: state.rev };
+  $("mediaKey").hidden = true;
+  $("mediaTitle").textContent = c ? "Edit playback clip" : "Media & playback";
+  $("mediaSearch").value = "";
+  $("mediaFile").value = "";
+  $("mediaDelete").hidden = !c;
+  $("mediaSave").disabled = !t;
+  $("mediaSave").textContent = c ? "Apply" : "Add clip";
+  for (const [k, v] of Object.entries({
+    Output: c?.output ?? "Program",
+    Start: c?.start ?? t?.position ?? 0,
+    Offset: c?.offset ?? 0,
+    Length: c?.length ?? 0,
+    In: c?.fade_in ?? 0,
+    Out: c?.fade_out ?? 0,
+    Volume: (c?.volume ?? 1) * 100,
+    Opacity: (c?.opacity ?? 1) * 100,
+  }))
+    $("media" + k).value = v;
+  $("mediaAudio").checked = !!c?.audio_only;
+  mediaMessage(t ? "" : "Create a timeline to add clips.");
+  $("mediaDialog").showModal();
+  try {
+    await loadMedia(c?.hash);
+    if (c && !selectedFile()) mediaMessage("Missing file · upload " + c.name);
+  } catch (e) {
+    mediaMessage(e.message);
+  }
+}
+$("mediaOpen").onclick = () => openMedia();
+$("mediaClose").onclick = () => $("mediaDialog").close();
+$("mediaDialog").onclose = () => {
+  $("mediaKey").value = "";
+  mediaEdit = null;
+};
+$("mediaRefresh").onclick = () =>
+  loadMedia(val("mediaList")).catch((e) => mediaMessage(e.message));
+$("mediaSearch").oninput = () => listMedia(val("mediaList"));
+$("mediaList").onchange = () => {
+  const f = selectedFile();
+  if (!f) return;
+  $("mediaOffset").value = 0;
+  $("mediaLength").value = f.duration;
+  $("mediaUsage").textContent = f.used.length
+    ? "Used in " + f.used.join(", ")
+    : "";
+};
+$("mediaOffset").onchange = () => {
+  const f = selectedFile();
+  if (f)
+    $("mediaLength").value = Math.min(
+      num("mediaLength"),
+      Math.max(0, f.duration - num("mediaOffset")),
+    );
+};
+for (const enable of [true, false])
+  $(enable ? "mediaLink" : "mediaOff").onclick = async () => {
+    if (
+      !$("mediaOff").disabled &&
+      !confirm("Disconnect all current Playback Engines?")
+    )
+      return;
+    try {
+      const res = await api("playback/link", { enable });
+      $("mediaKey").value = res.key || "";
+      $("mediaKey").hidden = !enable;
+      if (enable) {
+        $("mediaKey").select();
+        mediaMessage(
+          "Enter this key on each trusted Playback computer. It disappears when you close this dialog.",
+        );
+      }
+      await loadMedia(val("mediaList"));
+    } catch (e) {
+      mediaMessage(e.message);
+    }
+  };
+$("mediaFile").onchange = async () => {
+  const file = $("mediaFile").files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file),
+    probe = document.createElement("video"),
+    edit = mediaEdit;
+  $("mediaFile").disabled = true;
+  try {
+    const duration = await new Promise((resolve, reject) => {
+      probe.onloadedmetadata = () => resolve(probe.duration);
+      probe.onerror = () => reject(Error("Unsupported media"));
+      probe.preload = "metadata";
+      probe.src = url;
+    });
+    const hash = await new Promise((resolve, reject) => {
+      const r = new XMLHttpRequest();
+      r.open(
+        "POST",
+        "/media?" + new URLSearchParams({ name: file.name, duration }),
+      );
+      r.setRequestHeader("Authorization", token);
+      r.upload.onprogress = (e) =>
+        mediaMessage(
+          "Upload " + Math.round((100 * e.loaded) / file.size) + "%",
+        );
+      r.onload = () =>
+        r.status === 200
+          ? resolve(JSON.parse(r.responseText).hash)
+          : reject(Error(r.responseText));
+      r.onerror = () => reject(Error("Upload interrupted"));
+      r.send(file);
+    });
+    if (edit !== mediaEdit) return;
+    $("mediaSearch").value = "";
+    await loadMedia(hash);
+    $("mediaList").onchange();
+    mediaMessage("Uploaded · " + file.name);
+  } catch (e) {
+    mediaMessage(e.message);
+  } finally {
+    URL.revokeObjectURL(url);
+    $("mediaFile").disabled = false;
+  }
+};
+async function saveMedia(clip) {
+  if (await send({ op: "media", ...mediaEdit, clip })) $("mediaDialog").close();
+  else
+    mediaMessage("Could not save. Check timing or reopen after other edits.");
+}
+$("mediaDelete").onclick = () => saveMedia(null);
+$("mediaForm").onsubmit = (e) => {
+  e.preventDefault();
+  const f = selectedFile();
+  if (!f) return;
+  const offset = num("mediaOffset"),
+    length = num("mediaLength");
+  if (
+    length + offset > f.duration + 0.001 ||
+    num("mediaIn") + num("mediaOut") > length + 1e-8
+  )
+    return mediaMessage("Check the source length and fades.");
+  saveMedia({
+    hash: f.hash,
+    name: f.name,
+    output: val("mediaOutput").trim(),
+    start: num("mediaStart"),
+    offset,
+    length,
+    fade_in: num("mediaIn"),
+    fade_out: num("mediaOut"),
+    volume: num("mediaVolume") / 100,
+    opacity: num("mediaOpacity") / 100,
+    audio_only: $("mediaAudio").checked,
+  });
+};

@@ -1,0 +1,280 @@
+<!doctype html> <meta charset="utf-8" /><meta
+  name="referrer"
+  content="no-referrer"
+/>
+<title>PilotAV Playback</title>
+<style>
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    background: #0e151e;
+    color: #e7f0fa;
+    font: 14px system-ui;
+  }
+  header,
+  footer {
+    padding: 14px 20px;
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  b {
+    letter-spacing: 0.04em;
+  }
+  strong {
+    color: #55e1de;
+  }
+  button,
+  select {
+    background: #213346;
+    color: inherit;
+    border: 1px solid #455a70;
+    border-radius: 6px;
+    padding: 9px 14px;
+    font: inherit;
+    cursor: pointer;
+  }
+  button:first-of-type {
+    margin-left: auto;
+    background: #5ae1d6;
+    color: #082125;
+    font-weight: 650;
+  }
+  canvas {
+    width: 100%;
+    height: calc(100vh - 144px);
+    background: black;
+    display: block;
+    object-fit: contain;
+  }
+  canvas:fullscreen {
+    height: 100vh;
+  }
+  output {
+    font-variant-numeric: tabular-nums;
+  }
+  #error {
+    color: #ffc57e;
+  }
+</style>
+<header>
+  <b>PilotAV <strong>Playback</strong></b
+  ><span id="route"></span> <button id="start">Start output</button
+  ><label><input type="checkbox" id="mute" /> Mute</label>
+  <button id="displays">Displays</button
+  ><select hidden id="screen"></select>
+  <button id="full">Fullscreen</button>
+</header>
+<canvas width="1280" height="720"></canvas>
+<footer>
+  <output id="position">Waiting for Show Engine</output><span id="cache"></span
+  ><span id="error"></span>
+</footer>
+<script>
+  const el = (id) => document.getElementById(id),
+    canvas = document.querySelector("canvas"),
+    ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+  let running = false,
+    data,
+    stamp = 0,
+    screens = [],
+    layers = new Map(),
+    last = 0,
+    sending = false,
+    report = {},
+    drops = 0;
+  el("displays").onclick = async () => {
+    try {
+      screens = (await window.getScreenDetails()).screens;
+      el("screen").replaceChildren(
+        ...screens.map(
+          (s, i) => new Option(s.label || "Display " + (i + 1), i),
+        ),
+      );
+      el("screen").hidden = false;
+    } catch {
+      el("error").textContent =
+        "Move this window to your display, then choose Fullscreen.";
+    }
+  };
+  el("full").onclick = () =>
+    canvas
+      .requestFullscreen({ screen: screens[+el("screen").value] })
+      .catch(() => canvas.requestFullscreen());
+  function remove(key, v) {
+    v.pause();
+    v.removeAttribute("src");
+    v.load();
+    layers.delete(key);
+  }
+  el("start").onclick = () => {
+    running = !running;
+    if (running) {
+      if (navigator.wakeLock)
+        navigator.wakeLock
+          .request("screen")
+          .then((x) => (window.lock = x))
+          .catch(() => {});
+    } else {
+      window.lock?.release();
+      for (const [k, v] of layers) remove(k, v);
+      ctx.clearRect(0, 0, 1280, 720);
+    }
+    el("start").textContent = running ? "Stop output" : "Start output";
+  };
+  async function poll() {
+    try {
+      const now = performance.now(),
+        r = await fetch("clock", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(report),
+          signal: AbortSignal.timeout(750),
+        });
+      data = await r.json();
+      stamp = (now + performance.now()) / 2;
+      el("route").textContent =
+        data.output + (data.sink ? " · " + data.sink : "");
+      el("cache").textContent =
+        data.transfer || "Check Show address and link key";
+    } catch {}
+    setTimeout(poll, 33);
+  }
+  async function sendFrame() {
+    sending = true;
+    try {
+      const r = await fetch("frame", {
+        method: "POST",
+        body: ctx.getImageData(0, 0, 1280, 720).data,
+        signal: AbortSignal.timeout(500),
+      });
+      if (!r.ok) drops++;
+    } catch {
+      drops++;
+    } finally {
+      sending = false;
+    }
+  }
+  function render(now) {
+    requestAnimationFrame(render);
+    if (!data?.clock) return;
+    if (data.clock.revoked) {
+      if (running) el("start").click();
+      el("position").textContent =
+        "Disconnected · restart Playback with the new key";
+      return;
+    }
+    const age = data.age + Math.max(0, (now - stamp) / 1000),
+      c = data.clock,
+      fade = Math.min(1, Math.max(0, 1 + data.grace - age)),
+      time = c.position + (c.playing ? age : 0);
+    el("position").textContent =
+      (age > 0.9 ? "Connection lost · " : running ? "" : "Standby · ") +
+      (c.playing ? "Play " : "Hold ") +
+      time.toFixed(3) +
+      " s";
+    report = { running, position: time, drops, active: 0 };
+    if (!running) return;
+    const active = new Set();
+    ctx.fillStyle = "black";
+    ctx.fillRect(0, 0, 1280, 720);
+    let error = "";
+    for (const [i, x] of c.clips.entries()) {
+      if (!fade || time < x.from - 2 || time >= x.until) continue;
+      const a = x.clip,
+        key = i + "-" + a.hash;
+      if (!x.ready) {
+        error = "Waiting for " + a.name;
+        continue;
+      }
+      active.add(key);
+      let v = layers.get(key);
+      if (!v) {
+        v = document.createElement("video");
+        v.playsInline = true;
+        v.preload = "auto";
+        v.src = "file/" + a.hash;
+        layers.set(key, v);
+        const sample = (_, meta) => {
+          v.presented = meta.mediaTime;
+          if (layers.has(key)) v.requestVideoFrameCallback(sample);
+        };
+        v.requestVideoFrameCallback?.(sample);
+      }
+      if (v.error) {
+        error = "Cannot decode " + a.name;
+        continue;
+      }
+      if (v.readyState < 1) continue;
+      const local = Math.max(x.from, time) - x.start,
+        target = a.offset + local,
+        play = c.playing && time >= x.from;
+      if (target >= v.duration) {
+        v.pause();
+        continue;
+      }
+      const diff = target - v.currentTime;
+      if (!play && !v.paused) v.pause();
+      if (!v.seeking && Math.abs(diff) > (play ? 0.18 : 0.001)) {
+        v.currentTime = target;
+      }
+      const level = Math.max(
+        0,
+        Math.min(
+          1,
+          a.fade_in ? local / a.fade_in : 1,
+          a.fade_out ? (a.length - local) / a.fade_out : 1,
+        ),
+      );
+      v.volume = level * a.volume * fade;
+      v.muted = el("mute").checked;
+      if (play && v.paused && v.readyState >= 2 && !v.pending) {
+        v.pending = true;
+        v.play()
+          .catch(() => (v.blocked = true))
+          .finally(() => (v.pending = false));
+      }
+      if (v.blocked) error = "Playback blocked. Stop and start output.";
+      if (play && !v.paused)
+        v.playbackRate =
+          Math.abs(diff) < 0.025
+            ? 1
+            : 1 + Math.max(-0.04, Math.min(0.04, diff * 0.4));
+      if (time < x.from) continue;
+      report.active++;
+      report.target = target;
+      report.cursor = v.currentTime;
+      report.frame = v.presented;
+      if (!a.audio_only && v.videoWidth && v.readyState >= 2) {
+        const scale = Math.min(
+          canvas.width / v.videoWidth,
+          canvas.height / v.videoHeight,
+        );
+        const w = v.videoWidth * scale,
+          h = v.videoHeight * scale;
+        ctx.globalAlpha = a.opacity * level;
+        ctx.drawImage(v, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+        ctx.globalAlpha = 1;
+      }
+    }
+    for (const [key, v] of layers) if (!active.has(key)) remove(key, v);
+    if (fade < 1) {
+      ctx.globalAlpha = 1 - fade;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.globalAlpha = 1;
+    }
+    if (data.sink && !data.sink.startsWith("Error") && now - last >= 32) {
+      last = now;
+      if (!sending) sendFrame();
+      else drops++;
+    }
+    report.error = error;
+    el("error").textContent =
+      error + (drops ? " · Adapter drops " + drops : "");
+  }
+  poll();
+  requestAnimationFrame(render);
+</script>

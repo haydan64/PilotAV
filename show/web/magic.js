@@ -114,7 +114,7 @@ function createMagicSheets() {
     tx = 0,
     ty = 0,
     pan = null;
-  const sheets = () => state.show.magic,
+  const sheets = () => state?.show?.magic ?? [],
     sheet = () => sheets()[idx],
     operator = () => state.user === "operator";
   const options = (id, arr) => {

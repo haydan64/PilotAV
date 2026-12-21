@@ -1,3 +1,4 @@
+mod media;
 mod network;
 mod obs;
 mod storage;
@@ -125,6 +126,7 @@ struct Desk {
     redo: Vec<Vec<Timeline>>,
 }
 struct App {
+    media: media::Library,
     desk: Mutex<Desk>,
     sessions: Mutex<HashMap<String, (String, Instant)>>,
     users: HashMap<String, String>,
@@ -344,6 +346,11 @@ enum Action {
     Exclude {
         number: u32,
         id: u32,
+    },
+    Media {
+        index: usize,
+        slot: Option<usize>,
+        clip: Option<MediaClip>,
     },
     Timeline {
         name: String,
@@ -606,6 +613,18 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 }],
             });
         }
+        Media { index, slot, clip } => {
+            let clips = &mut s.timelines.get_mut(*index).ok_or("Timeline missing")?.media;
+            match (slot, clip) {
+                (Some(i), _) if *i >= clips.len() => return Err("Media clip missing".into()),
+                (Some(i), Some(c)) => clips[*i] = c.clone(),
+                (Some(i), None) => {
+                    clips.remove(*i);
+                }
+                (None, Some(c)) => clips.push(c.clone()),
+                _ => return Err("Select media".into()),
+            }
+        }
         Timeline { name } => s.timelines.push(automation::Timeline {
             master: s.timelines.is_empty(),
             name: name.clone(),
@@ -841,6 +860,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     let _files = (!matches!(r.action, Arm { enable: false })).then(|| a.files.lock().unwrap());
     let mut d = a.desk.lock().unwrap();
     if matches!(r.action, Arm { enable: false }) {
+        a.media.disconnect();
         d.obs.select(None);
         d.armed = false
     } else if r.rev != d.rev {
@@ -1015,6 +1035,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             d = a.desk.lock().unwrap();
             d.obs.select(None);
             d.armed = false;
+            a.media.disconnect();
             d.status = "Sandbox".into();
             d.name = name.clone();
             d.show = s;
@@ -1082,6 +1103,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                     | Brush { .. }
                     | ObsTrack { .. }
                     | Clip { .. }
+                    | Media { .. }
                     | Timeline { .. }
                     | Markers { .. }
                     | MainClock { .. }
@@ -1326,6 +1348,7 @@ async fn main() {
     network.bind = listener.local_addr().unwrap().to_string();
     let obs = obs::restore(&directory, &name, &mut show);
     let a = Arc::new(App {
+        media: media::Library::new(&directory),
         checkpoint: Mutex::default(),
         files: Mutex::new(()),
         desk: Mutex::new(Desk {
@@ -1455,6 +1478,7 @@ async fn main() {
                 )
             }),
         )
+        .merge(media::routes())
         .route("/login", post(login))
         .route("/state", get(state))
         .route("/files", get(files))

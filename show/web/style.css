@@ -1642,3 +1642,65 @@ button[aria-label] .deskIcon:only-child {
     max-height: 120px;
   }
 }
+
+#mediaDialog {
+  width: min(590px, 95vw);
+  padding: 20px;
+  max-height: 92vh;
+  overflow: auto;
+}
+#mediaForm {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+#mediaForm .row {
+  margin: 0;
+  justify-content: space-between;
+}
+#mediaForm fieldset {
+  border: 1px solid #405368;
+  display: grid;
+  gap: 8px;
+}
+#mediaForm small {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.mediaFields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.mediaFields label {
+  display: grid;
+  gap: 4px;
+}
+.mediaFields input,
+#mediaList,
+#mediaForm fieldset {
+  min-width: 0;
+  max-width: 100%;
+}
+#mediaMsg {
+  color: var(--amber);
+}
+.mediaLane button {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  background: #254942;
+  border: 1px solid #49978b;
+  color: #d5fff2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  white-space: nowrap;
+}
+.mediaLane button:hover {
+  border-color: var(--amber);
+}
+.mediaLane b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

@@ -1,5 +1,5 @@
 [workspace]
-members = ["lighting", "show"]
+members = ["lighting", "show", "playback", "setup"]
 resolver = "3"
 
 [workspace.package]

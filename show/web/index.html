@@ -507,6 +507,7 @@
               title="One shared track for all selected fixtures"
             >
               + Shared track</button
+            ><button id="mediaOpen">Media…</button
             ><button id="embed">+ Embed timeline</button
             ><button id="marker" title="Add a cue at the playhead">
               + Cue
@@ -779,6 +780,116 @@
       aria-label="Timeline actions"
       hidden
     ></div>
+    <dialog id="mediaDialog">
+      <form id="mediaForm">
+        <div class="row">
+          <h2 id="mediaTitle">Playback</h2>
+          <button type="button" id="mediaClose">Close</button>
+        </div>
+        <fieldset>
+          <legend>Playback Engines</legend>
+          <div class="row">
+            <button type="button" id="mediaLink">Enable playback</button
+            ><button type="button" id="mediaOff">Disconnect all</button
+            ><button type="button" id="mediaRefresh">Refresh</button>
+          </div>
+          <small id="mediaDevices"></small
+          ><input id="mediaKey" readonly hidden aria-label="Playback key" />
+        </fieldset>
+        <label
+          >Upload video or audio<input
+            type="file"
+            id="mediaFile"
+            accept="audio/*,video/*"
+        /></label>
+        <input
+          id="mediaSearch"
+          type="search"
+          placeholder="Search library"
+          aria-label="Search library"
+        />
+        <select
+          id="mediaList"
+          required
+          size="4"
+          aria-label="Media library"
+        ></select>
+        <small id="mediaUsage"></small>
+        <div class="mediaFields">
+          <label
+            >Output<input required id="mediaOutput" maxlength="64"
+          /></label>
+          <label
+            >Timeline start (s)<input
+              type="number"
+              id="mediaStart"
+              min="0"
+              step="any"
+              required
+          /></label>
+          <label
+            >Source in (s)<input
+              type="number"
+              id="mediaOffset"
+              min="0"
+              step="any"
+              required
+          /></label>
+          <label
+            >Length (s)<input
+              type="number"
+              id="mediaLength"
+              min="0.001"
+              step="any"
+              required
+          /></label>
+          <label
+            >Fade in (s)<input
+              type="number"
+              id="mediaIn"
+              min="0"
+              step="any"
+              required
+          /></label>
+          <label
+            >Fade out (s)<input
+              type="number"
+              id="mediaOut"
+              min="0"
+              step="any"
+              required
+          /></label>
+          <label
+            >Volume %<input
+              type="number"
+              id="mediaVolume"
+              min="0"
+              max="100"
+              step="any"
+              required
+          /></label>
+          <label
+            >Opacity %<input
+              type="number"
+              id="mediaOpacity"
+              min="0"
+              max="100"
+              step="any"
+              required
+          /></label>
+          <label><input type="checkbox" id="mediaAudio" /> Audio only</label>
+        </div>
+        <small
+          >Playback follows the main timeline independently of lighting. Later
+          layers appear on top. Zero volume mutes the clip.</small
+        >
+        <output id="mediaMsg" role="status"></output>
+        <div class="row">
+          <button type="button" id="mediaDelete">Remove clip</button
+          ><button id="mediaSave" class="primary">Add clip</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="sceneDialog">
       <form id="sceneForm">
         <h2 id="sceneTitle">Add OBS scene</h2>

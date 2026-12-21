@@ -335,8 +335,50 @@ impl ObsTrack {
         n.checked_sub(1).map(|i| &self.clips[i])
     }
 }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MediaClip {
+    pub hash: String,
+    pub name: String,
+    pub output: String,
+    pub start: f64,
+    pub offset: f64,
+    pub length: f64,
+    pub volume: f64,
+    pub opacity: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub audio_only: bool,
+}
+impl MediaClip {
+    pub fn valid(&self) -> bool {
+        self.hash.len() == 64
+            && self
+                .hash
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && !self.name.trim().is_empty()
+            && self.name.len() <= 512
+            && !self.output.is_empty()
+            && self.output.len() <= 64
+            && [
+                self.start,
+                self.offset,
+                self.length,
+                self.fade_in,
+                self.fade_out,
+            ]
+            .into_iter()
+            .all(|x| (0.0..=604800.).contains(&x))
+            && self.length > 0.
+            && self.fade_in + self.fade_out <= self.length + 1e-8
+            && (0.0..=1.).contains(&self.volume)
+            && (0.0..=1.).contains(&self.opacity)
+    }
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Timeline {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<MediaClip>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub master: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,6 +418,7 @@ impl Timeline {
             .iter()
             .filter_map(|t| t.clips.last())
             .map(Clip::end)
+            .chain(self.media.iter().map(|c| c.start + c.length))
             .fold(media_end, f64::max)
             .max(self.markers.last().map_or(0., |m| m.time));
         // A delayed tick can cross several non-stopping markers.
@@ -481,6 +524,9 @@ impl Show {
                 || t.markers.iter().any(|m| m.time < 0.)
             {
                 return Err("Check timeline name, position and marker order".into());
+            }
+            if t.media.len() > 512 || t.media.iter().any(|c| !c.valid()) {
+                return Err("Invalid media clip, fade, level or output".into());
             }
             if t.obs_track
                 .as_ref()
