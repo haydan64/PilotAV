@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env,
     net::{SocketAddr, TcpStream},
     thread,
@@ -209,6 +209,31 @@ fn timeline_target(
         playing: !waiting && t.playing && elapsed >= 0.,
     }
 }
+// A decoder can report a stale cursor for several frames after a seek or
+// resume. Never feed that transient error back into another immediate seek.
+#[derive(Default)]
+struct Chase {
+    misses: u8,
+    settle_until: Option<Instant>,
+}
+impl Chase {
+    fn correction(&mut self, status: &Value, t: &Target, now: Instant) -> bool {
+        let end = status["mediaDuration"].as_i64().unwrap_or_default();
+        let drift = status["mediaCursor"]
+            .as_i64()
+            .is_some_and(|ms| ms.abs_diff(t.ms.min(end - 1)) > if t.playing { 220 } else { 80 });
+        if !drift || end <= 0 || self.settle_until.is_some_and(|until| now < until) {
+            self.misses = 0;
+            return false;
+        }
+        self.misses = self.misses.saturating_add(1);
+        self.misses >= 3
+    }
+    fn settle(&mut self, now: Instant) {
+        self.misses = 0;
+        self.settle_until = Some(now + Duration::from_millis(1500));
+    }
+}
 fn commands(status: &Value, t: &Target, force: bool) -> Vec<(&'static str, Value)> {
     let duration = status["mediaDuration"].as_i64().unwrap_or(0);
     if duration <= 0 {
@@ -226,7 +251,8 @@ fn commands(status: &Value, t: &Target, force: bool) -> Vec<(&'static str, Value
             json!({"mediaAction":format!("OBS_WEBSOCKET_MEDIA_INPUT_ACTION_{mode}")}),
         )
     };
-    if !playing && !paused {
+    let restart = !playing && !paused;
+    if restart {
         if !matches!(state, "OBS_MEDIA_STATE_STOPPED" | "OBS_MEDIA_STATE_ENDED")
             || (!force && t.ms >= duration)
         {
@@ -237,10 +263,13 @@ fn commands(status: &Value, t: &Target, force: bool) -> Vec<(&'static str, Value
     if !play && !paused {
         out.push(action("PAUSE"))
     }
-    let drift = status["mediaCursor"]
-        .as_i64()
-        .is_none_or(|p| p.abs_diff(seek) > if play { 100 } else { 45 });
-    if force || drift || !out.is_empty() || play != playing {
+    // An explicit seek (including a clip boundary) always wins. A simple
+    // pause/resume only needs a cursor command when substantially misaligned.
+    let transition = play != playing
+        && status["mediaCursor"]
+            .as_i64()
+            .is_some_and(|ms| ms.abs_diff(seek) > 150);
+    if force || restart || transition || (playing && t.ms >= duration) {
         out.push(("SetMediaInputCursor", json!({"mediaCursor":seek})));
     }
     if play && paused {
@@ -252,6 +281,7 @@ struct Follow {
     client: Client,
     scene: String,
     inputs: Vec<String>,
+    chase: HashMap<String, Chase>,
 }
 impl Follow {
     fn update(
@@ -283,6 +313,7 @@ impl Follow {
             }
         }
         let inputs = c.sources(&scene)?;
+        self.chase.retain(|name, _| inputs.contains(name));
         let mut count = 0;
         let mut end = 0;
         for name in &inputs {
@@ -297,9 +328,14 @@ impl Follow {
             count += 1;
             end = end.max(duration);
             let force = force || scene != self.scene || !self.inputs.contains(name);
-            let edits = commands(&status, t, force);
+            let chase = self.chase.entry(name.clone()).or_default();
+            let correction = !force && chase.correction(&status, t, Instant::now());
+            let edits = commands(&status, t, force || correction);
             if !edits.is_empty() && c.program()? != scene {
                 return Ok(("Scene changing…".into(), 0.));
+            }
+            if !edits.is_empty() {
+                chase.settle(Instant::now());
             }
             for (kind, mut data) in edits {
                 if !current() {
@@ -328,6 +364,7 @@ pub fn start(app: Shared) {
         let mut link = None;
         let mut last: Option<Target> = None;
         let mut due = Instant::now();
+        let mut next_seek = due;
         loop {
             thread::sleep(Duration::from_millis(20));
             let Some(t) = target(&app) else {
@@ -342,14 +379,23 @@ pub fn start(app: Shared) {
                         || p.origin != t.origin
                         || p.waiting != t.waiting
                         || p.scene != t.scene
-                        || p.playing != t.playing
                         || p.ms > t.ms
                 });
-            if !fresh && Instant::now() < due && (!force || link.is_none()) {
+            let transport = last.as_ref().is_some_and(|p| p.playing != t.playing);
+            let now = Instant::now();
+            // During a drag, sample the newest position at most ten times a
+            // second. Leave last unchanged so the final seek cannot be lost.
+            if !fresh && !transport && force && now < next_seek {
+                continue;
+            }
+            if !fresh && now < due && ((!force && !transport) || link.is_none()) {
                 continue;
             }
             if fresh {
                 link = None
+            }
+            if force {
+                next_seek = now + Duration::from_millis(100);
             }
             last = Some(t.clone());
             let current = || {
@@ -370,6 +416,7 @@ pub fn start(app: Shared) {
                         client: configured_client()?,
                         scene: String::new(),
                         inputs: vec![],
+                        chase: HashMap::new(),
                     });
                 }
                 link.as_mut()
@@ -459,9 +506,21 @@ mod tests {
             commands(&status, &position(1000, true), true)[0].1["mediaCursor"],
             1000
         );
+        let now = Instant::now();
+        let mut chase = Chase::default();
+        let late = position(1500, true);
+        assert!(!chase.correction(&status, &late, now));
+        assert!(!chase.correction(&status, &late, now));
+        assert!(chase.correction(&status, &late, now));
+        chase.settle(now);
+        for n in 1..7 {
+            assert!(!chase.correction(&status, &late, now + Duration::from_millis(n * 200)))
+        }
+        let pause = commands(&status, &position(1000, false), false);
+        assert_eq!(pause.len(), 1);
         assert_eq!(
-            commands(&status, &position(1500, true), false)[0].1["mediaCursor"],
-            1500
+            pause[0].1["mediaAction"],
+            "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE"
         );
         let end = commands(&status, &position(8000, true), false);
         assert_eq!(
@@ -470,6 +529,12 @@ mod tests {
         );
         assert_eq!(end[1].1["mediaCursor"], 4999);
         status["mediaState"] = json!("OBS_MEDIA_STATE_PAUSED");
+        let resume = commands(&status, &position(1000, true), false);
+        assert_eq!(resume.len(), 1);
+        assert_eq!(
+            resume[0].1["mediaAction"],
+            "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY"
+        );
         let play = commands(&status, &position(1200, true), true);
         assert_eq!(play[0].1["mediaCursor"], 1200);
         assert_eq!(
@@ -549,6 +614,7 @@ mod tests {
             client,
             scene: String::new(),
             inputs: vec![],
+            chase: HashMap::new(),
         };
         assert_eq!(
             follow

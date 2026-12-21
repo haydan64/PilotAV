@@ -838,7 +838,9 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 if !matches!(r.action, Transport { .. }) {
                     d.obs.duration = 0.;
                 }
-                d.obs.sequence += 1
+                if !matches!(&r.action,Transport{mode,..} if mode=="play"||mode=="pause") {
+                    d.obs.sequence += 1
+                }
             }
             _ => {}
         }
