@@ -2445,8 +2445,7 @@ function openTimelineMenu(target, x, y) {
     t = current(),
     rev = state.rev,
     ti = index();
-  const operator = state.user === "operator",
-    live = state.playing[ti];
+  const operator = state.user === "operator";
   const i = Number(lane?.dataset.tr),
     track = t?.tracks[i];
   const rect = lane?.getBoundingClientRect(),
@@ -2504,19 +2503,8 @@ function openTimelineMenu(target, x, y) {
         ? "Delete " + name + " and its " + count + "?"
         : mode === "clear"
           ? "Remove " + count + " from " + name + "?"
-          : live
-            ? "Apply this track change?"
-            : "";
-    if (
-      question &&
-      !(await ask(
-        question +
-          (live
-            ? " This timeline is playing and output may change immediately."
-            : ""),
-      ))
-    )
-      return;
+          : "";
+    if (question && !(await ask(question))) return;
     if (await send({ op: "editTrack", index: ti, track: i, edit, rev })) {
       expanded.clear();
       const next = i + ({ duplicate: 1, moveDown: 1, moveUp: -1 }[mode] || 0);
@@ -2544,12 +2532,8 @@ function openTimelineMenu(target, x, y) {
         (old) => old.start < start + c.length && old.start + old.length > start,
       );
     if (
-      (overlaps || live) &&
-      !(await ask(
-        (overlaps ? "This will overwrite overlapping clips. " : "") +
-          (live ? "Playback is active. " : "") +
-          "Apply the edit?",
-      ))
+      overlaps &&
+      !(await ask("This will overwrite overlapping clips. Apply the edit?"))
     )
       return;
     if (
@@ -2677,7 +2661,6 @@ function openTimelineMenu(target, x, y) {
       item(
         "Split here",
         async () => {
-          if (live && !(await ask("Split during playback?"))) return;
           if (
             await send({
               op: "clip",
@@ -3012,13 +2995,6 @@ function graph(c, k, z) {
 async function moveTrack(d, to) {
   if (d.row === to) return;
   if (
-    state.playing[d.index] &&
-    !(await ask(
-      "Moving this track can change live output immediately. Move it?",
-    ))
-  )
-    return;
-  if (
     await send({
       op: "editTrack",
       index: d.index,
@@ -3041,13 +3017,6 @@ async function moveTrack(d, to) {
 async function applyGesture(edit) {
   if (edit.index !== index() || edit.rev !== state.rev)
     return tell("Timeline changed. Try again.", true);
-  if (
-    state.playing[edit.index] &&
-    !(await ask(
-      "Editing this playing timeline can change output immediately. Apply edit?",
-    ))
-  )
-    return;
   if (await send(edit)) {
     $("track").value = edit.track;
     resetClip();

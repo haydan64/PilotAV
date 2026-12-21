@@ -406,13 +406,6 @@ function installBrushes() {
     stroke = null;
     preview.remove();
     if (!action || s.index !== index()) return;
-    if (
-      state.playing[s.index] &&
-      !(await ask(
-        "Painting during playback can change live output immediately. Apply this stroke?",
-      ))
-    )
-      return;
     if (await send(action)) {
       if (action.spread) expanded.clear();
       resetClip();

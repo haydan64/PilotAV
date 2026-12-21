@@ -167,13 +167,6 @@ function installTimelineCues() {
       return tell("Another cue is already at that time.", true);
     markers[d.i] = { ...marker, time };
     markers.sort((a, b) => a.time - b.time);
-    if (
-      state.playing[d.ti] &&
-      !(await ask(
-        "Move this cue during playback? This may change where the timeline pauses or loops.",
-      ))
-    )
-      return;
     if (await send({ op: "markers", index: d.ti, rev: d.rev, markers })) {
       jump.value = String(marker.number);
       tell(label(marker) + " moved to " + time.toFixed(3) + " s");
