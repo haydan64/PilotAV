@@ -376,10 +376,12 @@ fn early_video_end_does_not_skip_later_scene() {
             start: 0.,
             clips: vec![
                 SceneClip {
+                    sources: vec![],
                     start: 8.,
                     scene: "Intro".into(),
                 },
                 SceneClip {
+                    sources: vec![],
                     start: 16.,
                     scene: "Finale".into(),
                 },

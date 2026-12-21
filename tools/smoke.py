@@ -56,6 +56,7 @@ def run(protocol, port, multicast=False):
             edit("arm", status=403, enable=True)
             edit("obs", status=403, index=0)
             request("obs/scenes",status=403)
+            request("obs/sources", dict(scene="Intro"), status=403)
             edit("magic", status=403, layout=dict(name="Test", items=[]))
             key = request("login", dict(user="operator", password="operator-test"))["token"]
             edit("patch", first=21, count=8, fixture=dict(label="Front", profile="RGB", universe=1, address=1))
@@ -96,7 +97,15 @@ def run(protocol, port, multicast=False):
             edit("obs", index=0, status=400)
             edit("obsTrack", index=0, track=dict(start=-1), status=400)
             request("obs/scenes",status=502)
-            scenes = [dict(start=8,scene="Intro"),dict(start=16,scene="Video")]
+            request("obs/sources", dict(scene="Intro"), status=502)
+            source = dict(container="Intro", item=2, source="Video", keys={
+                "visible": [dict(time=0, value=100, curve="Hold")],
+                "volume": [dict(time=1, value=40, curve="Smooth")]})
+            scenes = [dict(start=8, scene="Intro", sources=[source]), dict(start=16, scene="Video")]
+            for param, value in [("visible", 23), ("volume", 110), ("unknown", 0)]:
+                invalid = dict(source, keys={param: [dict(time=0, value=value, curve="Hold")]})
+                edit("obsTrack", index=0, track=dict(start=0, clips=[
+                    dict(start=0, scene="Intro", sources=[invalid])]), status=400)
             edit("obsTrack", index=0, track=dict(start=2.5, clips=scenes[::-1]),status=400)
             edit("obsTrack", index=0, track=dict(start=2.5, clips=[scenes[0]]*2),status=400)
             edit("obsTrack", index=0, track=dict(start=2.5, clips=scenes))

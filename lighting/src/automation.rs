@@ -132,6 +132,50 @@ pub struct Marker {
 pub struct SceneClip {
     pub start: f64,
     pub scene: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<ObsSource>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ObsSource {
+    pub container: String,
+    pub item: i64,
+    pub source: String,
+    pub keys: Map<String, Vec<Key>>,
+}
+impl SceneClip {
+    fn validate_sources(&self) -> Result<()> {
+        let mut seen = BTreeSet::new();
+        let mut audio = BTreeSet::new();
+        for s in &self.sources {
+            if s.container.trim().is_empty()
+                || s.source.trim().is_empty()
+                || s.item < 0
+                || s.keys.is_empty()
+                || !seen.insert((&s.container, s.item))
+            {
+                return Err("Invalid or repeated OBS scene item".into());
+            }
+            for (p, keys) in &s.keys {
+                let toggle = matches!(p.as_str(), "visible" | "mute");
+                if (!toggle && p != "volume")
+                    || (p != "visible" && !audio.insert((&s.source, p)))
+                    || keys.is_empty()
+                    || keys.windows(2).any(|pair| pair[0].time >= pair[1].time)
+                    || keys.iter().any(|k| {
+                        !k.time.is_finite()
+                            || k.time < 0.
+                            || !(0.0..=100.).contains(&k.value)
+                            || (toggle
+                                && (!matches!(k.curve, Curve::Hold)
+                                    || (k.value != 0. && k.value != 100.)))
+                    })
+                {
+                    return Err(format!("Check OBS {p} keyframes and shared audio targets"));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ObsTrack {
@@ -296,6 +340,11 @@ impl Show {
                     }))
             {
                 return Err("Each OBS clip needs a scene and a unique, ordered start time".into());
+            }
+            if let Some(track) = &t.obs_track {
+                for clip in &track.clips {
+                    clip.validate_sources()?;
+                }
             }
             for track in &t.tracks {
                 let nested = track.target.starts_with('@');

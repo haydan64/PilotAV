@@ -674,6 +674,28 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             "Show changed. Review and retry".into(),
         ));
     }
+    // Editing only source automation doesn't change the scene's media clock.
+    let controls_only = if let ObsTrack {
+        index,
+        track: Some(next),
+    } = &r.action
+    {
+        d.show
+            .timelines
+            .get(*index)
+            .and_then(|t| t.obs_track.as_ref())
+            .is_some_and(|prev| {
+                prev.start == next.start
+                    && prev.clips.len() == next.clips.len()
+                    && prev
+                        .clips
+                        .iter()
+                        .zip(&next.clips)
+                        .all(|(a, b)| a.start == b.start && a.scene == b.scene)
+            })
+    } else {
+        false
+    };
     let mut selection = r.selection.clone();
     let mut remember = false;
     match &r.action {
@@ -844,10 +866,12 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 if matches!(r.action, Undo | Redo)
                     || matches!(r.action,Transport{index,..}|ObsTrack{index,..} if index==i) =>
             {
-                if !matches!(r.action, Transport { .. }) {
+                if !controls_only && !matches!(r.action, Transport { .. }) {
                     d.obs.duration = 0.;
                 }
-                if !matches!(&r.action,Transport{mode,..} if mode=="play"||mode=="pause") {
+                if !controls_only
+                    && !matches!(&r.action,Transport{mode,..} if mode=="play"||mode=="pause")
+                {
                     d.obs.sequence += 1
                 }
             }
@@ -872,6 +896,19 @@ fn apply(a: &App, r: Request, user: String) -> Api {
 struct SelectionQuery {
     expression: String,
     selection: Vec<u32>,
+}
+#[derive(Deserialize)]
+struct SceneQuery {
+    scene: String,
+}
+async fn obs_sources(State(a): State<Shared>, h: HeaderMap, Json(q): Json<SceneQuery>) -> Api {
+    if authorize(&a, &h)? != "operator" {
+        return Err((StatusCode::FORBIDDEN, "Operator required".into()));
+    }
+    let result = tokio::task::spawn_blocking(move || obs::inventory(&q.scene))
+        .await
+        .map_err(|e| bad(e.to_string()))?;
+    result.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY, e))
 }
 async fn obs_scenes(State(a): State<Shared>, h: HeaderMap) -> Api {
     if authorize(&a, &h)? != "operator" {
@@ -1134,6 +1171,7 @@ async fn main() {
         .route("/state", get(state))
         .route("/files", get(files))
         .route("/obs/scenes", get(obs_scenes))
+        .route("/obs/sources", post(obs_sources))
         .route("/resolve", post(resolve_selection))
         .route("/action", post(action))
         .with_state(a);

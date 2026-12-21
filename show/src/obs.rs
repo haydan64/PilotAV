@@ -216,12 +216,12 @@ impl Client {
             .map(String::from)
             .ok_or("No program scene".into())
     }
-    fn sources(&mut self, scene: &str) -> Result<Vec<String>> {
-        let mut pending = vec![(scene.to_owned(), false)];
+    fn items(&mut self, scene: &str, inventory: bool) -> Result<Vec<Item>> {
+        let mut pending = vec![(scene.to_owned(), false, true)];
         let mut seen = HashSet::new();
-        let mut inputs = Vec::new();
-        while let Some((name, group)) = pending.pop() {
-            if !seen.insert(name.clone()) {
+        let mut items = vec![];
+        while let Some((container, group, visible)) = pending.pop() {
+            if !seen.insert(container.clone()) {
                 continue;
             }
             let kind = if group {
@@ -229,28 +229,101 @@ impl Client {
             } else {
                 "GetSceneItemList"
             };
-            let d = self.request(kind, json!({"sceneName":name}))?;
+            let d = self.request(kind, json!({"sceneName":container}))?;
             for item in d["sceneItems"].as_array().ok_or("Missing scene items")? {
-                if item["sceneItemEnabled"] != true {
-                    continue;
-                }
-                let name = item["sourceName"]
+                let source = item["sourceName"]
                     .as_str()
                     .ok_or("Missing source name")?
-                    .to_owned();
+                    .to_string();
+                let enabled = item["sceneItemEnabled"] == true;
                 let group = item["isGroup"] == true;
-                if group || item["sourceType"] == "OBS_SOURCE_TYPE_SCENE" {
-                    pending.push((name, group))
-                } else if matches!(
+                let nested = group || item["sourceType"] == "OBS_SOURCE_TYPE_SCENE";
+                if nested && (inventory || enabled) {
+                    pending.push((source.clone(), group, visible && enabled));
+                }
+                let media = matches!(
                     item["inputKind"].as_str(),
                     Some("ffmpeg_source" | "vlc_source")
-                ) && seen.insert(name.clone())
-                {
-                    inputs.push(name)
-                }
+                );
+                items.push(Item {
+                    source,
+                    container: container.clone(),
+                    item: item["sceneItemId"].as_i64().unwrap_or(-1),
+                    enabled,
+                    media: media && enabled && visible,
+                    nested,
+                });
             }
         }
-        Ok(inputs)
+        Ok(items)
+    }
+}
+#[derive(serde::Serialize)]
+struct Item {
+    container: String,
+    item: i64,
+    source: String,
+    enabled: bool,
+    media: bool,
+    nested: bool,
+}
+pub fn inventory(scene: &str) -> Result<Value> {
+    let mut client = configured_client()?;
+    let scene = if scene.is_empty() {
+        client.program()?
+    } else {
+        scene.to_owned()
+    };
+    let mut sources = vec![];
+    let mut audio = HashSet::new();
+    for item in client.items(&scene, true)? {
+        if item.item < 0 {
+            continue;
+        }
+        let mut data = json!(item);
+        if !item.nested && audio.insert(item.source.clone()) {
+            let args = json!({"inputName":item.source});
+            if let Ok(vol) = client.request("GetInputVolume", args.clone())
+                && let Some(level) = vol["inputVolumeMul"].as_f64()
+            {
+                data["volume"] = json!(level * 100.);
+            }
+            if let Ok(mute) = client.request("GetInputMute", args) {
+                data["mute"] = mute["inputMuted"].clone();
+            }
+        }
+        sources.push(data)
+    }
+    Ok(json!({"scene":scene,"sources":sources}))
+}
+
+#[derive(Clone)]
+struct Control {
+    container: String,
+    item: i64,
+    source: String,
+    param: String,
+    value: i64,
+}
+impl Control {
+    fn request(&self) -> (&'static str, Value) {
+        match self.param.as_str() {
+            "visible" => (
+                "SetSceneItemEnabled",
+                json!({"sceneName":self.container,"sceneItemId":self.item,"sceneItemEnabled":self.value!=0}),
+            ),
+            "mute" => (
+                "SetInputMute",
+                json!({"inputName":self.source,"inputMuted":self.value!=0}),
+            ),
+            _ => (
+                "SetInputVolume",
+                json!({"inputName":self.source,"inputVolumeMul":self.value as f64/1000.}),
+            ),
+        }
+    }
+    fn matches(&self, item: &Item) -> bool {
+        self.container == item.container && self.source == item.source && self.item == item.item
     }
 }
 
@@ -272,6 +345,7 @@ struct Target {
     scene: Option<String>,
     origin: f64,
     waiting: bool,
+    controls: Vec<Control>,
 }
 fn target(app: &Shared) -> Option<Target> {
     let d = app.desk.lock().unwrap();
@@ -289,7 +363,24 @@ fn timeline_target(
     let origin = active.map_or(track.start, |c| c.start);
     let waiting = !track.clips.is_empty() && active.is_none();
     let elapsed = t.position - origin;
+    let mut controls = Vec::new();
+    if let Some(clip) = active {
+        for source in &clip.sources {
+            for (param, keys) in &source.keys {
+                if let Some(v) = pilotav_lighting::automation::sample(keys, elapsed) {
+                    controls.push(Control {
+                        container: source.container.clone(),
+                        source: source.source.clone(),
+                        item: source.item,
+                        param: param.clone(),
+                        value: (v * 10.).round() as i64,
+                    });
+                }
+            }
+        }
+    }
     Target {
+        controls,
         session,
         sequence,
         origin,
@@ -376,6 +467,8 @@ struct Follow {
     scene: String,
     inputs: Vec<String>,
     chase: HashMap<String, Chase>,
+    audio: HashMap<(String, String), i64>,
+    media_poll: Option<(Instant, bool, f64)>,
 }
 impl Follow {
     fn update(
@@ -406,7 +499,76 @@ impl Follow {
                 return Ok((format!("Switching to {desired}…"), 0.));
             }
         }
-        let inputs = c.sources(&scene)?;
+        let mut items = c.items(&scene, false)?;
+        if !t.controls.is_empty() && c.program()? != scene {
+            return Ok(("Scene changing…".into(), 0.));
+        }
+        let mut unavailable = 0;
+        let mut changed = false;
+        if force || scene != self.scene {
+            self.audio.clear();
+        }
+        let mut audio = HashMap::new();
+        for op in &t.controls {
+            let Some(item) = items.iter().find(|item| op.matches(item)) else {
+                unavailable += 1;
+                continue;
+            };
+            let key = (op.source.clone(), op.param.clone());
+            let visibility = op.param == "visible";
+            if visibility {
+                if item.enabled == (op.value != 0) {
+                    continue;
+                }
+            } else {
+                if item.nested {
+                    unavailable += 1;
+                    continue;
+                }
+                audio.insert(key.clone(), op.value);
+                if self.audio.get(&key) == Some(&op.value) {
+                    continue;
+                }
+            }
+            if !current() {
+                return Ok(("Playhead moved".into(), 0.));
+            }
+            let (kind, data) = op.request();
+            if c.request(kind, data).is_err() {
+                audio.remove(&key);
+                unavailable += 1;
+                continue;
+            }
+            changed |= visibility;
+        }
+        self.audio = audio;
+        if changed {
+            items = c.items(&scene, false)?;
+        }
+        let mut inputs = Vec::new();
+        for item in items {
+            if item.media && !inputs.contains(&item.source) {
+                inputs.push(item.source)
+            }
+        }
+        // Audio ramps run more frequently than transport drift checks.
+        // Reuse media status while the scene, inputs and transport are stable.
+        if !force
+            && !t.waiting
+            && scene == self.scene
+            && inputs == self.inputs
+            && let Some((due, playing, duration)) = self.media_poll
+            && playing == t.playing
+            && Instant::now() < due
+        {
+            return Ok((
+                format!(
+                    "{scene} · {} synced · {unavailable} unavailable",
+                    inputs.len()
+                ),
+                duration,
+            ));
+        }
         self.chase.retain(|name, _| inputs.contains(name));
         let mut count = 0;
         let mut end = 0;
@@ -441,7 +603,7 @@ impl Follow {
         }
         let label = format!(
             "{scene} · {count} synced · {} unavailable",
-            inputs.len() - count
+            inputs.len() - count + unavailable
         );
         if t.waiting {
             self.scene.clear();
@@ -450,7 +612,13 @@ impl Follow {
         }
         self.scene = scene;
         self.inputs = inputs;
-        Ok((label, end as f64 / 1000.))
+        let duration = end as f64 / 1000.;
+        self.media_poll = Some((
+            Instant::now() + Duration::from_millis(200),
+            t.playing,
+            duration,
+        ));
+        Ok((label, duration))
     }
 }
 pub fn start(app: Shared) {
@@ -511,6 +679,8 @@ pub fn start(app: Shared) {
                         scene: String::new(),
                         inputs: vec![],
                         chase: HashMap::new(),
+                        audio: HashMap::new(),
+                        media_poll: None,
                     });
                 }
                 link.as_mut()
@@ -525,7 +695,12 @@ pub fn start(app: Shared) {
                 Ok((label, duration)) => {
                     d.obs.status = label;
                     d.obs.duration = duration;
-                    due = Instant::now() + Duration::from_millis(200);
+                    due = Instant::now()
+                        + Duration::from_millis(if t.playing && !t.controls.is_empty() {
+                            40
+                        } else {
+                            200
+                        });
                 }
                 Err(e) => {
                     link = None;
@@ -550,6 +725,7 @@ mod tests {
             origin: 0.,
             scene: None,
             waiting: false,
+            controls: vec![],
         }
     }
     #[test]
@@ -561,14 +737,17 @@ mod tests {
                 start: 3.,
                 clips: vec![
                     SceneClip {
+                        sources: vec![],
                         start: 8.,
                         scene: "Intro".into(),
                     },
                     SceneClip {
+                        sources: vec![],
                         start: 12.,
                         scene: "Intro".into(),
                     },
                     SceneClip {
+                        sources: vec![],
                         start: 15.,
                         scene: "Outro".into(),
                     },
@@ -662,6 +841,7 @@ mod tests {
             let mut writes = vec![];
             let mut scene = "A";
             let mut switches = 0;
+            let mut controls = vec![];
             while writes.len() < 4 {
                 let msg = read(&mut ws);
                 let d = &msg["d"];
@@ -685,11 +865,16 @@ mod tests {
                         json!({"sceneItems":[{"sourceName":"nested","sourceType":"OBS_SOURCE_TYPE_SCENE","sceneItemEnabled":true}]})
                     }
                     "GetSceneItemList" => json!({"sceneItems":[
-                        {"sourceName":format!("video{scene}"),"inputKind":"ffmpeg_source","sceneItemEnabled":true},
+                        {"sceneItemId":4,"sourceName":"title","inputKind":"image_source","sceneItemEnabled":true},
+                        {"sceneItemId":5,"sourceName":format!("video{scene}"),"inputKind":"ffmpeg_source","sceneItemEnabled":true},
                         {"sourceName":"shared","inputKind":"vlc_source","sceneItemEnabled":true},
                         {"sourceName":"shared","inputKind":"vlc_source","sceneItemEnabled":true}]}),
                     "GetMediaInputStatus" => {
                         json!({"mediaDuration":3000,"mediaCursor":1234,"mediaState":"OBS_MEDIA_STATE_PAUSED"})
+                    }
+                    "SetSceneItemEnabled" | "SetInputMute" | "SetInputVolume" => {
+                        controls.push(data.clone());
+                        json!({})
                     }
                     "SetMediaInputCursor" => {
                         writes.push(data.clone());
@@ -700,6 +885,14 @@ mod tests {
                 ws.send(Message::text(json!({"op":7,"d":{"requestId":d["requestId"],"requestStatus":{"result":true},"responseData":result}}).to_string())).unwrap();
             }
             assert_eq!(switches, 1);
+            assert_eq!(
+                controls,
+                vec![
+                    json!({"sceneName":"B","sceneItemId":4,"sceneItemEnabled":false}),
+                    json!({"inputName":"videoB","inputMuted":true}),
+                    json!({"inputName":"videoB","inputVolumeMul":0.5}),
+                ]
+            );
             writes
         });
         let mut client = Client::connect(&addr.to_string(), "").unwrap();
@@ -709,6 +902,8 @@ mod tests {
             scene: String::new(),
             inputs: vec![],
             chase: HashMap::new(),
+            audio: HashMap::new(),
+            media_poll: None,
         };
         assert_eq!(
             follow
@@ -717,9 +912,18 @@ mod tests {
                 .1,
             3.
         );
-        let mut clip = position(0, false);
-        clip.scene = Some("B".into());
-        clip.origin = 8.;
+        let timeline=serde_json::from_value(json!({
+            "name":"Main","position":10.0,"tracks":[],"markers":[],
+            "obs_track":{"start":0,"clips":[{"scene":"B","start":8,"sources":[
+                {"source":"title","container":"B","item":4,"keys":{"visible":[{"time":0,"curve":"Hold","value":0}]}},
+                {"source":"videoB","container":"B","item":5,"keys":{
+                    "mute":[{"time":0,"curve":"Hold","value":100}],
+                    "volume":[{"time":0,"curve":"Linear","value":0},{"time":4,"curve":"Linear","value":100}]
+                }},
+                {"source":"renamed","container":"B","item":4,"keys":{"visible":[{"time":0,"curve":"Hold","value":0}]}}
+            ]}]}
+        })).unwrap();
+        let clip = timeline_target(&timeline, 1, 1);
         follow.update(&clip, true, || true).unwrap();
         let writes = mock.join().unwrap();
         assert_eq!(
@@ -727,7 +931,7 @@ mod tests {
             ["videoA", "shared", "videoB", "shared"]
                 .into_iter()
                 .enumerate()
-                .map(|(i, name)| json!({"inputName":name,"mediaCursor":if i<2{1234}else{0}}))
+                .map(|(i, name)| json!({"inputName":name,"mediaCursor":if i<2{1234}else{2000}}))
                 .collect::<Vec<_>>()
         );
     }

@@ -1217,3 +1217,86 @@ dialog::backdrop {
 #timelineMenu button:focus-visible {
   background: #35444f;
 }
+
+.obsSource.sourceHead {
+  height: 34px;
+  background: #161f29;
+  display: flex;
+}
+.obsSource.sourceHead > b {
+  padding: 0;
+  background: #202c38;
+  flex-shrink: 0;
+}
+.obsSource button {
+  position: static;
+  text-align: left;
+  height: 100%;
+  width: 100%;
+  color: #c2d9e9;
+  background: transparent;
+  border: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.obsSource button:hover {
+  background: #304257;
+}
+.sourceChoices {
+  position: sticky;
+  left: var(--labels);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 8px;
+}
+.sourceChoices select {
+  height: 27px;
+  max-width: 240px;
+  padding: 2px 6px;
+}
+.sourceChoices small {
+  color: #b7cadc;
+  white-space: nowrap;
+}
+.sourceChoices #createScene {
+  width: auto;
+}
+.obsSource.sub > b {
+  display: flex;
+  align-items: center;
+  cursor: default;
+}
+.obsSource.sub > b {
+  padding: 0 12px 0 22px;
+}
+.obsSource label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  gap: 4px;
+}
+.obsSource label small {
+  color: var(--accent);
+}
+.obsSource.sub svg {
+  background: #28456355;
+  touch-action: none;
+}
+.obsSource.sub circle {
+  fill: #a4efdc;
+}
+.obsSource.sub {
+  cursor: default;
+}
+.obsSource.sub svg {
+  cursor: crosshair;
+}
+.obsLane #obsCaret {
+  font-size: 16px;
+  border: none;
+  background: transparent;
+  padding: 0 3px;
+}

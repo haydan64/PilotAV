@@ -1367,7 +1367,8 @@ function renderTimeline(changed) {
     if (t.obs_track) {
       const disabled = state.user !== "operator" ? "disabled" : "";
       html += lane(
-        '<label><input type="checkbox" aria-label="Enable live OBS control" id="obsEnabled" ' +
+        `<button class="caret" id="obsCaret" aria-label="OBS source automation" aria-expanded="${obsEditor.open()}" ${disabled}>${obsEditor.open() ? "▾" : "▸"}</button>` +
+          '<label><input type="checkbox" aria-label="Enable live OBS control" id="obsEnabled" ' +
           (linked ? "checked " : "") +
           disabled +
           '>OBS</label><button id="addScene" title="Add scene at playhead" ' +
@@ -1428,6 +1429,8 @@ function renderTimeline(changed) {
           : "") +
         '<small id="obsStatus"></small></output></div>';
     }
+    if (t.obs_track && obsEditor.open())
+      html += obsEditor.rows(lane, width, l, z);
     t.tracks.forEach((tr, i) => {
       const fixture = state.show.patch.fixtures[tr.target];
       const label = fixture
@@ -1480,6 +1483,7 @@ function renderTimeline(changed) {
     box.innerHTML = html + '<div id="head"></div>';
     $("head").style.height = box.scrollHeight + "px";
     if (t.obs_track) {
+      obsEditor.bind();
       $("obsEnabled").onclick = (e) => {
         e.preventDefault();
         toggleObs();
@@ -1729,7 +1733,12 @@ $("roll").onlostpointercapture = () => {
 };
 $("roll").onclick = (e) => {
   const lane = e.target.closest(".lane");
-  if (!lane || lane.classList.contains("obsLane")) return;
+  if (
+    !lane ||
+    lane.classList.contains("obsLane") ||
+    lane.classList.contains("obsSource")
+  )
+    return;
   if (e.target.closest(".laneAdd")) return $("addTrack").click();
   if (e.target.closest(".trackLane > b") && !e.target.closest(".caret")) {
     $("track").value = lane.dataset.tr;
@@ -2150,7 +2159,9 @@ function openTimelineMenu(target, x, y) {
       renderTimeline(true);
     }
   }
-  if (lane?.classList.contains("obsLane")) {
+  if (lane?.classList.contains("obsSource")) {
+    obsEditor.menu(target, section, item);
+  } else if (lane?.classList.contains("obsLane")) {
     section("OBS · Program media");
     item(
       state.obs.timeline === t.name
@@ -2420,6 +2431,16 @@ async function saveSceneChange(edit, clip) {
       : tell(msg, true);
   if (edit.rev !== state.rev || edit.index !== index())
     return report("Timeline changed. Reopen the clip.");
+  const old = edit.track.clips?.[edit.scene];
+  if (old?.sources?.length && clip) {
+    if (clip.scene === old.scene) clip = { ...old, ...clip };
+    else if (
+      !confirm(
+        "Changing the scene removes this clip’s source automation. Continue?",
+      )
+    )
+      return;
+  }
   const clips = (edit.track.clips || []).filter((_, i) => i !== edit.scene);
   if (clip) {
     if (clips.some((c) => c.start === clip.start))
@@ -2725,3 +2746,311 @@ function installLaneEditing() {
   });
 }
 installLaneEditing();
+const obsEditor = createObsEditor();
+
+function createObsEditor() {
+  let owner,
+    chosen = 0,
+    catalog,
+    request = 0,
+    dragKey;
+  const roll = $("roll"),
+    folded = new Set();
+  const identity = () => JSON.stringify([state.name, current()?.name]);
+  const open = () => owner === identity();
+  const track = () => current().obs_track;
+  const clips = () => track()?.clips || [];
+  const active = () => clips()[chosen];
+  const same = (a, b) =>
+    a.container === b.container && a.item === b.item && a.source === b.source;
+  const names = { visible: "Visibility", volume: "Volume", mute: "Mute" };
+  async function refresh() {
+    const seq = ++request,
+      scene = active()?.scene || "";
+    catalog = { scene, loading: true };
+    renderTimeline(true);
+    try {
+      const data = await api("obs/sources", { scene });
+      if (seq !== request) return;
+      catalog = { ...data, scene };
+    } catch (e) {
+      if (seq !== request) return;
+      catalog = { scene, error: e.message };
+    }
+    if (open()) renderTimeline(true);
+  }
+  function sources() {
+    const list = [...(catalog?.sources || [])];
+    for (const saved of active()?.sources || [])
+      if (!list.some((a) => same(a, saved)))
+        list.push({ ...saved, missing: true });
+    return list;
+  }
+  function model(i) {
+    const source = sources()[i],
+      clip = active();
+    const keys = clip.sources?.find((a) => same(a, source))?.keys || {};
+    const length =
+      (clips()[chosen + 1]?.start ?? (pixels - num("labels")) / num("zoom")) -
+      clip.start;
+    return { source, clip: { ...clip, length, keys, offset: 0 } };
+  }
+  let pixels;
+
+  function rows(lane, width, l, z) {
+    pixels = width;
+    if (chosen >= clips().length) chosen = 0;
+    const c = active();
+    if (catalog?.scene !== (c?.scene || "")) {
+      queueMicrotask(() => {
+        if (open() && track()) refresh();
+      });
+      return "";
+    }
+    const status = catalog.loading
+      ? "Reading sources…"
+      : catalog.error ||
+        (!c
+          ? "Add a scene clip to automate sources"
+          : catalog.sources.length
+            ? "Click to add · Drag to edit · Right-click for options · Audio is shared"
+            : "No scene items");
+    let html = lane(
+      '<button id="reloadSources" title="Refresh OBS source list">↻ Sources</button>',
+      "obsSource sourceHead",
+    );
+    html +=
+      '<div class="sourceChoices">' +
+      (c
+        ? '<select aria-label="Scene clip to edit" id="sourceClip">' +
+          clips()
+            .map(
+              (a, n) =>
+                `<option value="${n}" ${chosen === n ? "selected" : ""}>${a.start}s · ${esc(a.scene)}</option>`,
+            )
+            .join("") +
+          "</select>"
+        : '<button id="createScene">+ Scene</button>') +
+      "<small>" +
+      esc(status) +
+      "</small></div></div>";
+    if (!c) return html;
+    sources().forEach((source, i) => {
+      const { clip } = model(i),
+        key = JSON.stringify([source.container, source.item]);
+      const title =
+        (source.missing ? "Offline · " : "") +
+        (source.container !== c.scene ? source.container + " / " : "") +
+        source.source;
+      html +=
+        lane(
+          `<button data-fold-source="${i}" title="${esc(title)} · Item ${source.item}" aria-expanded="${!folded.has(key)}">${folded.has(key) ? "▸" : "▾"} ${esc(title)}</button>`,
+          "obsSource sourceHead",
+        ) + "</div>";
+      if (folded.has(key)) return;
+      for (const p of Object.keys(names)) {
+        if (p !== "visible" && source[p] == null && !clip.keys[p]) continue;
+        const value = p === "visible" ? source.enabled : source[p];
+        const level =
+          value == null
+            ? ""
+            : p === "volume"
+              ? Math.round(value) + "%"
+              : value
+                ? "On"
+                : "Off";
+        html += lane(
+          `<label title="Last read from OBS">${names[p]} <small>${level}</small></label>`,
+          "obsSource sub",
+          `data-source="${i}" data-field="${p}"`,
+        );
+        html += `<svg width="${clip.length * z}" style="left:${l + clip.start * z}px">${graph(clip, p, z)}</svg></div>`;
+      }
+    });
+    return html;
+  }
+  function bind() {
+    $("obsCaret").onclick = () => {
+      if (open()) {
+        owner = null;
+        request++;
+        renderTimeline(true);
+        return;
+      }
+      owner = identity();
+      chosen = Math.max(
+        0,
+        clips().findLastIndex((c) => c.start <= current().position),
+      );
+      refresh();
+    };
+    if (!open()) return;
+    if ($("reloadSources")) $("reloadSources").onclick = refresh;
+    if ($("createScene"))
+      $("createScene").onclick = () => openScene(current().position);
+    if ($("sourceClip"))
+      $("sourceClip").onchange = (e) => {
+        chosen = +e.target.value;
+        refresh();
+      };
+    for (const b of all("[data-fold-source]"))
+      b.onclick = () => {
+        const src = sources()[+b.dataset.foldSource],
+          key = JSON.stringify([src.container, src.item]);
+        if (!folded.delete(key)) folded.add(key);
+        renderTimeline(true);
+      };
+  }
+  function editFor(lane) {
+    const { clip, source } = model(+lane.dataset.source);
+    return {
+      clip,
+      source,
+      p: lane.dataset.field,
+      rev: state.rev,
+      index: index(),
+      which: chosen,
+      track: track(),
+    };
+  }
+  async function commit(edit, keys) {
+    if (edit.rev !== state.rev || edit.index !== index())
+      return tell("Timeline changed. Try again.", true);
+    const { source, which } = edit;
+    const updated = edit.track.clips.slice();
+    const original = updated[which];
+    const sources = (original.sources || []).filter((a) => !same(a, source));
+    if (Object.keys(keys).length)
+      sources.push({
+        item: source.item,
+        container: source.container,
+        source: source.source,
+        keys,
+      });
+    updated[which] = { ...original, sources };
+    if (
+      state.obs.timeline === current().name &&
+      !(await ask(
+        "OBS is linked. This edit may change Program visibility or shared audio immediately. Apply?",
+      ))
+    )
+      return;
+    await send({
+      op: "obsTrack",
+      track: { ...edit.track, clips: updated },
+      index: edit.index,
+      rev: edit.rev,
+    });
+  }
+  function update(e) {
+    const g = dragKey;
+    if (!g || g.id !== e.pointerId) return;
+    const { clip, p, which } = g.edit;
+    const rect = g.svg.getBoundingClientRect(),
+      point = g.n == null ? null : clip.keys[p][g.n];
+    const delta = (e.clientX - g.x) / num("zoom");
+    const time = point
+      ? point.time + delta
+      : (e.clientX - rect.left) / num("zoom");
+    const max = clip.length - (clips()[which + 1] ? 0.001 : 0);
+    const at = Math.max(0, Math.min(max, Math.round(time * 1000) / 1000));
+    const level = point
+      ? point.value + (g.y - e.clientY) / 0.44
+      : (48 + rect.top - e.clientY) / 0.44;
+    const v =
+      p === "volume"
+        ? Math.min(100, Math.max(0, Math.round(level * 10) / 10))
+        : level >= 50
+          ? 100
+          : 0;
+    let result = setGraphKey(clip, p, g.n, clip.start + at, v);
+    // Keep the source's starting level until a later toggle, or fade from it.
+    if (!clip.keys[p] && at > 0) {
+      const source = g.edit.source;
+      const initial = p === "visible" ? source.enabled : source[p];
+      if (initial != null) {
+        const value =
+          p === "volume"
+            ? Math.min(100, Math.max(0, initial))
+            : initial
+              ? 100
+              : 0;
+        result = setGraphKey(result, p, null, clip.start, value);
+      }
+    }
+    if (p !== "volume")
+      result.keys[p] = result.keys[p].map((k) => ({ ...k, curve: "Hold" }));
+    g.keys = result.keys;
+    g.svg.innerHTML = graph(result, p, num("zoom"));
+    tell(
+      names[p] +
+        " · " +
+        at.toFixed(3) +
+        " s into scene · " +
+        (p === "volume" ? v + "%" : v ? "On" : "Off"),
+    );
+  }
+  roll.addEventListener("pointerdown", (e) => {
+    const svg = e.target.closest(".obsSource svg");
+    if (!svg || busy || e.button !== 0 || state.user !== "operator" || dragKey)
+      return;
+    e.preventDefault();
+    dragKey = {
+      svg,
+      id: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      n: e.target.hasAttribute("data-key") ? +e.target.dataset.key : null,
+      edit: editFor(svg.closest(".lane")),
+    };
+    roll.setPointerCapture(e.pointerId);
+    update(e);
+  });
+  roll.addEventListener("pointermove", update);
+  roll.addEventListener("pointerup", (e) => {
+    if (dragKey?.id !== e.pointerId) return;
+    update(e);
+    const g = dragKey;
+    dragKey = null;
+    renderTimeline(true);
+    if (g.n != null && g.x === e.clientX && g.y === e.clientY) return;
+    commit(g.edit, g.keys);
+  });
+  function cancel() {
+    dragKey = null;
+    renderTimeline(true);
+  }
+  roll.addEventListener("lostpointercapture", (e) => {
+    if (dragKey?.id === e.pointerId) cancel();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && dragKey) cancel();
+  });
+  function menu(target, section, item) {
+    section("OBS source automation");
+    if (target.hasAttribute("data-key")) {
+      const edit = editFor(target.closest(".lane")),
+        { clip, p } = edit,
+        n = +target.dataset.key;
+      const change = (key) => {
+        const keys = { ...clip.keys },
+          list = [...keys[p]];
+        if (key) list[n] = { ...list[n], ...key };
+        else list.splice(n, 1);
+        if (list.length) keys[p] = list;
+        else delete keys[p];
+        commit(edit, keys);
+      };
+      if (p === "volume")
+        for (const curve of ["Linear", "Smooth", "Hold"])
+          item(curve, () => change({ curve }));
+      else
+        item("Toggle " + names[p], () =>
+          change({ value: clip.keys[p][n].value ? 0 : 100 }),
+        );
+      item("Delete keyframe", () => change(null), true, true);
+    }
+    item("Refresh sources", refresh);
+  }
+  return { open, rows, bind, menu };
+}
