@@ -78,3 +78,18 @@ test("group spread follows the requested order and preserves the clip window", (
     for (const i of ids) assert.deepEqual(effectValues(fx, 2, i, 5), {});
   }
 });
+
+test("mirror fans oppose partners, double sweeps repeat at the midpoint", () => {
+  const wave = { ...settings, preset: "Sine", start: 0, frequency: 1 };
+  for (const order of ["Mirror out", "Mirror in"]) {
+    for (const spread of [0, 360]) {
+      const fx = { ...wave, order, spread };
+      for (let i = 0; i < 4; i++) {
+        const sum = [i, 7 - i].reduce((v, j) => v + effectValues(fx, 0.3, j, 8).intensity, 0);
+        assert.ok(Math.abs(sum - fx.low - fx.high) < 1e-8);
+      }
+    }
+  }
+  const fx = brushClip(0, 2, { ...wave, spread: 720 }).effects[0];
+  assert.equal(effectValues(fx, 0.5, 0, 8).intensity, effectValues(fx, 0.5, 4, 8).intensity);
+});

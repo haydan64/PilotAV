@@ -36,7 +36,7 @@ function brushClip(start, length, settings) {
     throw Error("Check range and levels");
   if (
     effect &&
-    (!(frequency >= 0.01 && frequency <= 10 && spread >= 0 && spread <= 360) ||
+    (!(frequency >= 0.01 && frequency <= 10 && spread >= 0 && spread <= 720) ||
       !Number.isFinite(phase))
   )
     throw Error("Check frequency, phase and spread");
@@ -88,8 +88,15 @@ function effectValues(f, time, member = 0, count = 1) {
     Reverse: (count - member - 1) / count,
     "Center out": (pairs - 1 - edge) / pairs,
     "Edges in": edge / pairs,
+    "Mirror in": edge / pairs,
+    "Mirror out": (pairs - 1 - edge) / pairs,
   }[f.order || "Forward"];
-  const cycle = dt * frequency + (phase - (f.spread || 0) * fraction) / 360,
+  const mirror = member >= pairs && ["Mirror in", "Mirror out"].includes(f.order);
+  const delay = (f.spread || 0) * fraction + (mirror ? 180 : 0);
+  const shifted = phase - delay;
+  const remainder = shifted % 360;
+  const degrees = preset === "Flicker" ? shifted : remainder < 0 ? remainder + 360 : remainder;
+  const cycle = dt * frequency + degrees / 360,
     u = wrap(cycle);
   let parts;
   switch (preset) {

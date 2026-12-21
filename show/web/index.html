@@ -233,7 +233,7 @@
               <div class="row">
                 <h2>Layers</h2>
                 <button id="effectAdd" type="button">+ Layer</button>
-                <small>Spread offsets each fixture in group order. 360° is one cycle.</small>
+                <small>360° is one cycle. Mirror offsets the second half by 180°.</small>
               </div>
               <div id="effectLayers"></div>
             </form>
@@ -633,7 +633,7 @@
                   id="brushSpread"
                   type="number"
                   min="0"
-                  max="360"
+                  max="720"
                   value="0"
                   title="Stagger members within one group clip"
               /></label>
@@ -643,6 +643,8 @@
                   <option>Reverse</option>
                   <option>Center out</option>
                   <option>Edges in</option>
+                  <option>Mirror out</option>
+                  <option>Mirror in</option>
                 </select></label
               >
               <small id="brushInfo">Drag across a lighting track</small>

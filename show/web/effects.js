@@ -1,5 +1,5 @@
 "use strict";
-const effectOrders = ["Forward", "Reverse", "Center out", "Edges in"];
+const effectOrders = ["Forward", "Reverse", "Center out", "Edges in", "Mirror out", "Mirror in"];
 function effectTitle(f) {
   if (!f.linked) return f.preset + " · " + f.frequency + " Hz";
   return "FX " + f.linked + " · " + (state.show.effect_presets?.[f.linked]?.name || "Missing");
@@ -83,7 +83,7 @@ function createEffectEditor() {
     for (const [title, key, min, max] of [
       ["Min %", "low", 0, 100], ["Max %", "high", 0, 100],
       ["Rate Hz", "frequency", 0.01, 10], ["Phase °", "phase", -3600, 3600],
-      ["Spread °", "spread", 0, 360],
+      ["Spread °", "spread", 0, 720],
     ]) {
       const input = document.createElement("input");
       Object.assign(input, { type: "number", min, max, step: "any" });

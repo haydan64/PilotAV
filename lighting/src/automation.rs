@@ -43,18 +43,26 @@ pub enum EffectOrder {
     CenterOut,
     #[serde(rename = "Edges in")]
     EdgesIn,
+    #[serde(rename = "Mirror out")]
+    MirrorOut,
+    #[serde(rename = "Mirror in")]
+    MirrorIn,
 }
 
 impl EffectOrder {
-    fn fraction(&self, i: usize, count: usize) -> f64 {
+    // Mirror the second half a half-cycle away from its partner, even at
+    // zero spread. An odd center fixture stays in the first half.
+    fn delay(&self, i: usize, count: usize, spread: f64) -> f64 {
         let edge = i.min(count - 1 - i);
         let pairs = count.div_ceil(2);
-        match self {
+        let fraction = match self {
             Self::Forward => i as f64 / count as f64,
             Self::Reverse => (count - 1 - i) as f64 / count as f64,
-            Self::CenterOut => (pairs - 1 - edge) as f64 / pairs as f64,
-            Self::EdgesIn => edge as f64 / pairs as f64,
-        }
+            Self::CenterOut | Self::MirrorOut => (pairs - 1 - edge) as f64 / pairs as f64,
+            Self::EdgesIn | Self::MirrorIn => edge as f64 / pairs as f64,
+        };
+        let mirrored = i >= pairs && matches!(self, Self::MirrorIn | Self::MirrorOut);
+        fraction * spread + if mirrored { 180. } else { 0. }
     }
 }
 
@@ -83,6 +91,12 @@ pub struct Effect {
     pub length: Option<f64>,
 }
 impl Effect {
+    fn varies_by_member(&self) -> bool {
+        self.linked.is_some()
+            || self.spread != 0.
+            || matches!(self.order, EffectOrder::MirrorIn | EffectOrder::MirrorOut)
+    }
+
     fn advance_source(&mut self, seconds: f64) {
         if self.linked.is_some() {
             self.source_offset += seconds;
@@ -111,7 +125,7 @@ impl Effect {
             && (0.01..=10.).contains(&self.frequency)
             && (0.0..=100.).contains(&self.low)
             && (self.low..=100.).contains(&self.high)
-            && (0.0..=360.).contains(&self.spread)
+            && (0.0..=720.).contains(&self.spread)
             && self.phase.is_finite()
             && self.length.is_none_or(|d| d > 0.)
     }
@@ -122,8 +136,16 @@ impl Effect {
             return;
         }
         // Stagger only the oscillator. All members share the same clip window.
-        let delay = self.spread * self.order.fraction(member, count);
-        let cycle = dt * self.frequency + (self.phase - delay) / 360.;
+        let delay = self.order.delay(member, count, self.spread);
+        // Normalize periodic phases just like individually authored fixtures
+        // before sampling. Flicker uses the whole cycle number as its seed.
+        let phase = self.phase - delay;
+        let phase = if self.preset == "Flicker" {
+            phase
+        } else {
+            phase.rem_euclid(360.)
+        };
+        let cycle = dt * self.frequency + phase / 360.;
         let u = cycle.rem_euclid(1.);
         let wave = |x: f64| 0.5 - 0.5 * (std::f64::consts::TAU * x).cos();
         for (i, p) in self.channels().into_iter().enumerate() {
@@ -847,16 +869,10 @@ impl Show {
                 }
                 (values, tails, exiting, weight)
             };
-            let staggered = c
-                .effects
-                .iter()
-                .any(|fx| fx.linked.is_some() || fx.spread != 0.)
+            let staggered = c.effects.iter().any(Effect::varies_by_member)
                 || (c.transition.cross
                     && i > 0
-                    && tr.clips[i - 1]
-                        .effects
-                        .iter()
-                        .any(|fx| fx.linked.is_some() || fx.spread != 0.));
+                    && tr.clips[i - 1].effects.iter().any(Effect::varies_by_member));
             let mut frame = sample(0);
             for (member, &id) in ids.iter().enumerate() {
                 if staggered && member != 0 {
@@ -1204,5 +1220,23 @@ fn merged_brush_quarter_cycle() {
         out.clear();
         fx.evaluate(5., &mut out, 0, 1);
         assert!(out.is_empty());
+    }
+}
+
+#[test]
+fn mirrored_fans_and_double_laps() {
+    for i in 0..4 {
+        for order in [EffectOrder::MirrorIn, EffectOrder::MirrorOut] {
+            for spread in [0., 360.] {
+                assert_eq!(
+                    order.delay(7 - i, 8, spread) - order.delay(i, 8, spread),
+                    180.
+                );
+            }
+        }
+        assert_eq!(
+            EffectOrder::Reverse.delay(i, 8, 720.) - EffectOrder::Reverse.delay(i + 4, 8, 720.),
+            360.
+        );
     }
 }
