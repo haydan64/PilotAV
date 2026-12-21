@@ -3,10 +3,11 @@ import sys
 import numpy as np
 import pyvirtualcam
 
-with pyvirtualcam.Camera(width=1280, height=720, fps=30) as camera:
+width, height, fps = map(int,sys.argv[1:])
+with pyvirtualcam.Camera(width=width, height=height, fps=fps) as camera:
     while True:
-        frame = sys.stdin.buffer.read(1280 * 720 * 4)
-        if len(frame) != 1280 * 720 * 4:
+        frame = sys.stdin.buffer.read(width * height * 4)
+        if len(frame) != width * height * 4:
             break
-        rgba = np.frombuffer(frame, dtype=np.uint8).reshape(720, 1280, 4)
+        rgba = np.frombuffer(frame, dtype=np.uint8).reshape(height, width, 4)
         camera.send(np.ascontiguousarray(rgba[:, :, :3]))

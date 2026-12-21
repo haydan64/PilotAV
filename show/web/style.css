@@ -1792,3 +1792,65 @@ nav button {
 .playerLane [data-media]:hover {
   border-color: var(--amber);
 }
+
+#invitePlayback {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+#playbackSetup {
+  width: min(780px, 95vw);
+  padding: 22px;
+  max-height: 92vh;
+  overflow: auto;
+}
+#outputForm {
+  display: grid;
+  gap: 14px;
+}
+#outputForm .row {
+  margin: 0;
+  justify-content: space-between;
+}
+#outputForm p,
+#outputForm small {
+  margin: 0;
+  color: #adb6c1;
+}
+#outputCards {
+  display: grid;
+  gap: 12px;
+}
+.outputFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 12px;
+}
+.outputFields label {
+  display: grid;
+  gap: 5px;
+  color: #adb6c1;
+}
+.outputFields input,
+.outputFields select {
+  min-width: 0;
+  width: 100%;
+  color: #eee;
+}
+.destinationCard {
+  display: grid;
+  gap: 12px;
+  background: #1b1f25;
+  padding: 15px;
+  border: 1px solid #3d4856;
+  border-radius: 5px;
+}
+.destinationCard .row label {
+  font-weight: 600;
+}
+#mediaDevices button {
+  margin: 3px;
+}
+#mediaDevices small {
+  display: block;
+  line-height: 1.6;
+}

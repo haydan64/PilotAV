@@ -407,11 +407,20 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libloading",
+ "pilotav-routing",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
  "tokio-util",
+ "windows-sys",
+]
+
+[[package]]
+name = "pilotav-routing"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -427,6 +436,7 @@ dependencies = [
  "getrandom",
  "hmac",
  "pilotav-lighting",
+ "pilotav-routing",
  "serde",
  "serde_json",
  "sha2",

@@ -720,14 +720,17 @@
             <button id="refreshPlayback">Refresh</button>
           </div>
           <div id="receiverPanel">
+            <form id="invitePlayback" class="bar">
+              <label
+                >Playback computer
+                <input id="receiverIP" placeholder="IPv4 address" required
+              /></label>
+              <button class="primary">Connect computer</button
+              ><small>Show Engine · <strong id="showAddress"></strong></small>
+            </form>
             <p>
-              Start PilotAV Playback on the receiving computer and connect it to
-              <strong id="showAddress"></strong>. Choose Claim when it appears
-              below.
-            </p>
-            <p>
-              Assign the same output to mirror displays. Remove releases
-              ownership when the receiver next connects.
+              Launch Playback on the computer, enter its address here, then
+              claim it below. Configure outputs before starting them.
             </p>
             <output id="receiverStatus" role="status"></output>
             <div id="mediaDevices"></div>
@@ -820,6 +823,46 @@
       aria-label="Timeline actions"
       hidden
     ></div>
+    <dialog id="playbackSetup">
+      <form id="outputForm">
+        <div class="row">
+          <h2 id="setupTitle"></h2>
+          <button type="button" id="cancelOutputs">Close</button>
+        </div>
+        <div class="outputFields">
+          <label
+            >Computer label<input id="deviceLabel" required maxlength="64"
+          /></label>
+          <label
+            >Shared feed<input
+              id="sharedFeed"
+              required
+              maxlength="64"
+              list="outputs"
+          /></label>
+          <label
+            >Disconnect grace (s)<input
+              id="outputGrace"
+              type="number"
+              min="0.25"
+              max="300"
+              step="any"
+              required
+          /></label>
+        </div>
+        <p>
+          Leave Source blank to combine this computer’s timeline track with its
+          shared feed. Enter a named feed to show only that feed.
+        </p>
+        <div id="outputCards"></div>
+        <output id="outputError" class="err"></output>
+        <div class="row">
+          <button id="addOutput" type="button">+ Add output</button
+          ><span class="space"></span
+          ><button id="saveOutputs" class="primary">Save configuration</button>
+        </div>
+      </form>
+    </dialog>
     <datalist id="outputs"></datalist>
     <dialog id="mediaDialog">
       <form id="mediaForm">

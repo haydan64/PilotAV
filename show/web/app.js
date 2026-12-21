@@ -2114,6 +2114,7 @@ document.addEventListener("keydown", (e) => {
     $("timelineCue").open ||
     $("sheetKey").open ||
     $("embedDialog").open ||
+    $("playbackSetup").open ||
     $("mediaDialog").open ||
     $("sceneDialog").open ||
     $("newTracks").open ||
@@ -4024,9 +4025,11 @@ function updateOutputs(devices) {
 function manageError(e) {
   $("receiverStatus").textContent = e.message;
 }
+let receiverList = [];
 async function refreshReceivers() {
   const rows = await api("playback/link");
   if (view !== "Playback") return;
+  receiverList = rows;
   updateOutputs(rows);
 
   const body = rows
@@ -4041,15 +4044,17 @@ async function refreshReceivers() {
           ? "Offline"
           : render.running
             ? "Output active"
-            : "Standby";
+            : d.active
+              ? "Starting…"
+              : "Standby";
       const frame = Number.isFinite(render.frame)
         ? render.frame.toFixed(3) + " s"
         : "";
       return `<tr><td><strong>${esc(d.name)}</strong><br><small title="${esc(r.id || "")}">${esc(r.name || "")} ${esc(r.version || "")}</small></td>
  <td class="${d.online ? "connected" : ""}">${status}</td>
- <td>${esc(d.output)} <button data-route="${d.handle}">Change</button></td>
+ <td>${esc(d.output)}${d.config.outputs.map((out, i) => `<small>${esc(out.name)} · ${esc(out.mode)} · ${!out.enabled ? "Disabled" : esc(r.outputs?.[i]?.error || (r.outputs?.[i]?.running ? "Live" : out.width + "×" + out.height))}</small>`).join("")}</td>
  <td>${d.online ? esc(render.error || r.transfer || "") : "—"}</td><td>${d.online ? frame : ""}</td>
- <td><button data-remove="${d.handle}">Remove</button></td></tr>`;
+ <td><button data-setup="${d.handle}">Configure</button><button class="primary" data-run="${d.handle}" ${!d.active && (!d.online || !r.boot) ? "disabled" : ""}>${d.active ? "Stop" : "Start"}</button><button data-remove="${d.handle}">Remove</button></td></tr>`;
     })
     .join("");
   const table = body
@@ -4087,7 +4092,30 @@ $("mediaDevices").onclick = async (e) => {
   const b = e.target.closest("button");
   if (!b) return;
   const name = b.closest("tr").querySelector("strong").textContent;
-  const handle = b.dataset.route || b.dataset.remove || b.dataset.claim;
+  if (b.dataset.setup)
+    return configureReceiver(
+      receiverList.find((d) => d.handle === b.dataset.setup),
+    );
+  if (b.dataset.run) {
+    const handle = b.dataset.run,
+      device = receiverList.find((d) => d.handle === handle);
+    if (!device) return;
+    const run = !device.active;
+    if (
+      run &&
+      !(await ask("Start enabled video and audio outputs on " + name + "?"))
+    )
+      return;
+    try {
+      await api("playback/link", { handle, run });
+      $("receiverStatus").textContent = "";
+      await refreshReceivers();
+    } catch (e) {
+      manageError(e);
+    }
+    return;
+  }
+  const handle = b.dataset.remove || b.dataset.claim;
   const remove = !!b.dataset.remove,
     claim = !!b.dataset.claim;
   let output = "Program";
@@ -4098,17 +4126,11 @@ $("mediaDevices").onclick = async (e) => {
       ))
     )
       return;
-  } else if (!claim) {
-    output = await ask(
-      "Change the live output for " + name,
-      b.closest("td").firstChild.textContent.trim(),
-    );
-    if (!output) return;
   }
   try {
     await api("playback/link", { handle, remove, claim, output });
     $("receiverStatus").textContent = claim
-      ? name + " claimed. Choose Change to route a different output."
+      ? name + " claimed. Choose Configure to set up outputs."
       : remove
         ? name + " removed. Offline receivers unlock when they reconnect."
         : "";
@@ -4271,4 +4293,147 @@ $("mediaForm").onsubmit = (e) => {
     opacity: num("mediaOpacity") / 100,
     audio_only: $("mediaAudio").checked,
   });
+};
+
+$("invitePlayback").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api("playback/link", { invite: val("receiverIP") });
+    $("receiverStatus").textContent =
+      "Invitation sent. If no computer appears, check that Playback is running and UDP 8734 is reachable.";
+  } catch (err) {
+    manageError(err);
+  }
+};
+let editingDevice;
+function configureReceiver(device) {
+  if (!device) return;
+  editingDevice = device;
+  $("setupTitle").textContent = "Outputs · " + device.name;
+  $("deviceLabel").value = device.name;
+  $("sharedFeed").value = device.output;
+  $("outputGrace").value = device.config.grace;
+  $("outputCards").replaceChildren();
+  for (const o of device.config.outputs) addDestination(o);
+  $("outputError").textContent = device.active
+    ? "Stop outputs before editing settings."
+    : "";
+  for (const field of all(
+    "#outputForm input,#outputForm select,#outputForm button:not(#cancelOutputs)",
+  ))
+    field.disabled = device.active;
+  $("playbackSetup").showModal();
+}
+function addDestination(out) {
+  const card = document.createElement("div");
+  card.className = "destinationCard";
+  card.innerHTML = `<div class="row"><label><input type="checkbox" name="enabled"> Enabled</label><button type="button">Remove output</button></div>
+ <div class="outputFields">
+ <label>Name<input name="name" maxlength="64" required></label>
+ <label>Destination<select name="mode"><option value="window">Windowed</option><option value="fullscreen">Fullscreen</option><option value="camera">Virtual camera</option><option value="omt">OMT</option><option value="srt">SRT caller</option></select></label>
+ <label class="target"></label>
+ <label>Source<input name="source" list="outputs" maxlength="64" placeholder="Engine track + shared feed"></label>
+ <label>Resolution<select name="resolution"><option>854×480</option><option>1280×720</option><option>1920×1080</option></select></label>
+ <label>Frame rate<select name="fps">${[24, 25, 30, 50, 60].map((n) => "<option>" + n + "</option>").join("")}</select></label>
+ <label>Volume % · 0 mutes<input name="volume" type="number" min="0" max="100" required></label>
+ </div><small></small>`;
+  const field = (n) => card.querySelector('[name="' + n + '"]');
+  for (const k of ["name", "mode", "source", "volume", "fps"])
+    field(k).value = out[k];
+  field("enabled").checked = out.enabled;
+  field("resolution").value = out.width + "×" + out.height;
+  function target(value) {
+    const mode = field("mode").value,
+      display = ["window", "fullscreen"].includes(mode),
+      label = card.querySelector(".target");
+    const input = document.createElement(display ? "select" : "input");
+    input.name = "destination";
+    label.hidden = mode === "camera";
+    field("volume").parentElement.hidden = !display;
+    if (display) {
+      input.add(new Option("Primary display", ""));
+      for (const [i, s] of (editingDevice.report?.screens || []).entries())
+        input.add(
+          new Option(
+            "Display " + (i + 1) + " · " + s.w + "×" + s.h + " · " + s.id,
+            s.id,
+          ),
+        );
+      if (value && ![...input.options].some((o) => o.value === value))
+        input.add(new Option("Unavailable · " + value, value));
+    } else {
+      input.placeholder = mode === "srt" ? "IP:port" : "Source name";
+      input.required = mode !== "camera";
+      input.maxLength = 128;
+    }
+    input.value = value;
+    label.replaceChildren(
+      display ? "Display" : mode === "srt" ? "Listener address" : "OMT name",
+      input,
+    );
+    card.querySelector("small").textContent = display
+      ? "Audio uses the computer’s default device."
+      : "Video only · Requires " +
+        {
+          omt: "libomt and libvmx",
+          camera: "pyvirtualcam and a camera driver",
+          srt: "FFmpeg with SRT and H.264",
+        }[mode] +
+        " on the Playback computer.";
+  }
+  target(out.destination);
+  field("mode").onchange = () => target("");
+  card.querySelector("button").onclick = () => card.remove();
+  $("outputCards").append(card);
+}
+$("addOutput").onclick = () => {
+  const n = $("outputCards").children.length;
+  if (n >= 8)
+    return ($("outputError").textContent =
+      "Up to eight destinations per computer.");
+  addDestination({
+    name: "Output " + (n + 1),
+    mode: "window",
+    width: 1280,
+    height: 720,
+    fps: 30,
+    destination: "",
+    source: "",
+    volume: 0,
+    enabled: true,
+  });
+};
+$("cancelOutputs").onclick = () => $("playbackSetup").close();
+$("outputForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const outputs = all(".destinationCard").map((card) => {
+    const field = (n) => card.querySelector('[name="' + n + '"]'),
+      v = (n) => field(n).value.trim();
+    const [width, height] = v("resolution").split("×").map(Number);
+    return {
+      name: v("name"),
+      mode: v("mode"),
+      destination: v("destination"),
+      source: v("source"),
+      width,
+      height,
+      fps: +v("fps"),
+      volume: +v("volume"),
+      enabled: field("enabled").checked,
+    };
+  });
+  try {
+    await api("playback/link", {
+      handle: editingDevice.handle,
+      name: val("deviceLabel"),
+      output: val("sharedFeed"),
+      config: { grace: num("outputGrace"), outputs },
+    });
+    $("playbackSetup").close();
+    $("receiverStatus").textContent =
+      "Settings saved. Choose Start to send output.";
+    await refreshReceivers();
+  } catch (err) {
+    $("outputError").textContent = err.message;
+  }
 };

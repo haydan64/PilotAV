@@ -13,6 +13,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
 #[derive(Clone, serde::Serialize, Deserialize)]
 struct Receiver {
+    #[serde(default)]
+    config: pilotav_routing::Config,
+    #[serde(skip)]
+    active: Option<String>,
     id: String,
     secret: String,
     claimed: bool,
@@ -70,13 +74,14 @@ impl Library {
     pub fn stop_outputs(&self) {
         for device in self.devices.lock().unwrap().values_mut() {
             device.stop += 1;
+            device.active = None;
         }
     }
     fn list(&self) -> Value {
         let devices = self.devices.lock().unwrap();
         let mut rows=devices.values().filter(|d|!d.released&&(d.claimed||d.last.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs()<5))).map(|d|{
        let report=d.last.as_ref().map(|(_,r)|r);
-       json!({"id":d.id,"claimed":d.claimed,"handle":d.handle,"name":d.name,"output":d.output,"online":d.last.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs()<3),"report":report})
+       json!({"config":d.config,"active":d.active.is_some(),"id":d.id,"claimed":d.claimed,"handle":d.handle,"name":d.name,"output":d.output,"online":d.last.as_ref().is_some_and(|(at,_)|at.elapsed().as_secs()<3),"report":report})
      }).collect::<Vec<_>>();
         rows.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         json!(rows)
@@ -137,6 +142,27 @@ async fn list(State(a): State<Shared>, h: HeaderMap) -> Api {
 }
 async fn enable(State(a): State<Shared>, h: HeaderMap, Json(v): Json<Value>) -> Api {
     operator(&a, &h)?;
+    if let Some(ip) = v["invite"].as_str() {
+        let ip = ip
+            .parse::<std::net::Ipv4Addr>()
+            .map_err(|_| bad("Enter the Playback computer’s IPv4 address".into()))?;
+        if ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
+            return Err(bad("Use a single computer address".into()));
+        }
+        let bind = a
+            .network
+            .bind
+            .parse::<std::net::SocketAddr>()
+            .map_err(|_| bad("Check the Show binding".into()))?;
+        let socket = UdpSocket::bind((bind.ip(), 0)).map_err(io)?;
+        socket
+            .send_to(
+                format!("PilotAV/1 invite {}", bind.port()).as_bytes(),
+                (ip, 8734),
+            )
+            .map_err(io)?;
+        return Ok(Json(json!({})));
+    }
     let mut devices = a.media.devices.lock().unwrap();
     let mut next = devices.clone();
     let handle = v["handle"]
@@ -146,6 +172,28 @@ async fn enable(State(a): State<Shared>, h: HeaderMap, Json(v): Json<Value>) -> 
         .values_mut()
         .find(|r| r.handle == handle && !r.released)
         .ok_or_else(|| bad("Engine no longer available".into()))?;
+    if let Some(run) = v["run"].as_bool() {
+        if !d.claimed {
+            return Err(bad("Claim this receiver first".into()));
+        }
+        if run {
+            if !d.config.outputs.iter().any(|o| o.enabled) {
+                return Err(bad("Enable at least one output in Configure".into()));
+            }
+            let boot = d
+                .last
+                .as_ref()
+                .filter(|(at, _)| at.elapsed().as_secs() < 3)
+                .and_then(|(_, r)| r["boot"].as_str())
+                .ok_or_else(|| bad("Receiver offline or requires a Playback update".into()))?;
+            d.active = Some(boot.into())
+        } else {
+            d.active = None;
+            d.stop += 1
+        }
+        *devices = next;
+        return Ok(Json(json!({})));
+    }
     if v["remove"] == true && d.claimed {
         // Retain the signed release until an offline receiver can collect it.
         d.released = true;
@@ -164,6 +212,23 @@ async fn enable(State(a): State<Shared>, h: HeaderMap, Json(v): Json<Value>) -> 
         let output = v["output"].as_str().unwrap_or("").trim();
         if output.is_empty() || output.len() > 64 {
             return Err(bad("Enter an output name".into()));
+        }
+        if d.active.is_some() {
+            return Err(bad("Stop output before changing settings".into()));
+        }
+        if let Some(value) = v.get("config") {
+            let config = serde_json::from_value::<pilotav_routing::Config>(value.clone())
+                .map_err(|_| bad("Invalid output settings".into()))?;
+            if !config.valid() {
+                return Err(bad("Check output names, destinations and resolution. Use unique names and avoid duplicate destinations.".into()));
+            }
+            d.config = config;
+        }
+        if let Some(name) = v["name"].as_str() {
+            if name.trim().is_empty() || name.chars().count() > 64 {
+                return Err(bad("Enter a computer label".into()));
+            }
+            d.name = name.trim().into();
         }
         d.output = output.into();
     }
@@ -307,7 +372,7 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
         .filter(|s| s.len() <= 64)
         .ok_or_else(|| bad("Missing identity".into()))?
         .to_owned();
-    if report.to_string().len() > 4096 {
+    if report.to_string().len() > 32768 {
         return Err(bad("Oversized device report".into()));
     }
     let challenge = h
@@ -319,7 +384,7 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
     if key.len() != 36 || id.is_empty() {
         return Err(denied());
     }
-    let (output, secret, stop, released) = {
+    let (output, secret, stop, released, config, active) = {
         let mut devices = a.media.devices.lock().unwrap();
         if !devices.contains_key(key) {
             let secret = h
@@ -354,12 +419,17 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
                     claimed: false,
                     released: false,
                     stop: 0,
+                    config: Default::default(),
+                    active: None,
                 },
             );
         }
         let device = devices.get_mut(key).ok_or_else(denied)?;
         if device.id != id {
             return Err(denied());
+        }
+        if device.active.as_deref() != report["boot"].as_str() {
+            device.active = None
         }
         device.last = Some((Instant::now(), report));
         if !device.claimed {
@@ -370,6 +440,8 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
             device.secret.clone(),
             device.stop,
             device.released,
+            device.config.clone(),
+            device.active.is_some() && !device.released,
         )
     };
     let d = a.desk.lock().unwrap();
@@ -381,7 +453,11 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
     // Resolve direct tracks before the named-feed filter used by older players.
     clips.retain_mut(|x| {
         if x["receiver"].is_null() {
-            return x["clip"]["output"] == output;
+            return x["clip"]["output"] == output
+                || config
+                    .outputs
+                    .iter()
+                    .any(|o| !o.source.is_empty() && x["clip"]["output"] == o.source);
         }
         if x["receiver"] != id {
             return false;
@@ -389,7 +465,7 @@ async fn clock(State(a): State<Shared>, h: HeaderMap, Json(report): Json<Value>)
         x["clip"]["output"] = json!(output);
         true
     });
-    let payload=json!({"output":output,"clips":clips,"position":t.map_or(0.,|t|t.position),"playing":t.is_some_and(|t|t.playing),"revision":d.rev,"stop":stop,"released":released}).to_string();
+    let payload=json!({"config":config,"active":active,"output":output,"clips":clips,"position":t.map_or(0.,|t|t.position),"playing":t.is_some_and(|t|t.playing),"revision":d.rev,"stop":stop,"released":released}).to_string();
     drop(d);
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
     mac.update(challenge.as_bytes());

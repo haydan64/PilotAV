@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(dir="target") as tmp:
     env = {k: v for k, v in os.environ.items() if not k.startswith("PILOTAV_")}
     env.update(LOCALAPPDATA=folder, XDG_STATE_HOME=folder, PILOTAV_CACHE=folder+"/cache",
                PILOTAV_PLAYBACK_PORT="0", PILOTAV_OPERATOR="operator-test",
-               PILOTAV_NO_BROWSER="1", PILOTAV_DEST="127.0.0.1", PILOTAV_OBS_ADDR="127.0.0.1:0")
+               PILOTAV_TEST_HEADLESS="1", PILOTAV_TEST_LOOPBACK="1", PILOTAV_DEST="127.0.0.1", PILOTAV_OBS_ADDR="127.0.0.1:0")
     processes = []
     owner = Path(folder, "PilotAV/Playback/owner.json")
 
@@ -55,8 +55,8 @@ with tempfile.TemporaryDirectory(dir="target") as tmp:
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         processes.append(p)
         if manual:
-            p.stdin.write("wrong-address\nhttp://"+addr+"/#Playback\n9\n1\n")
-            p.stdin.flush()
+            time.sleep(.65)
+            api_a(data=dict(invite="127.0.0.1"))
         return p
 
     def claim(api):
@@ -71,10 +71,22 @@ with tempfile.TemporaryDirectory(dir="target") as tmp:
         b, second, api_b = server("second")
         p = player(first, manual=True)
         handle = claim(api_a)
+        config = api_a()[0]["config"]
+        config["grace"] = 5
+        config["outputs"][0].update(width=854, height=480, volume=0)
+        api_a(data=dict(handle=handle, output="Lobby", config=config))
+        assert not api_a()[0]["active"]
+        api_a(data=dict(handle=handle, run=True))
+        try:
+            wait(lambda: (api_a()[0]["report"]["renderer"] or {}).get("running"))
+        finally:
+            api_a(data=dict(handle=handle,run=False))
+            wait(lambda: not api_a()[0]["report"]["outputs"])
+        print("Managed headless browser launched and stopped by Show Engine")
         stop(p)
         stop(a)
         a, _, api_a = server("first", first)
-        assert api_a()[0]["output"] == "Lobby"
+        assert api_a()[0]["output"] == "Lobby" and api_a()[0]["config"]["grace"] == 5 and not api_a()[0]["active"]
         denied = player(second)
         assert denied.wait(timeout=4) != 0 and not api_b()
         p = player(first)
@@ -92,7 +104,7 @@ with tempfile.TemporaryDirectory(dir="target") as tmp:
         assert not owner.exists()
         p = player(first)
         claim(api_a)
-        print("CLI retry, ownership across restarts, refusal, offline release and local reset passed")
+        print("Invitation, output settings, ownership across restarts, refusal, offline release and local reset passed")
     finally:
         for process in processes:
             if process.poll() is None:

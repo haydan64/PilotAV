@@ -1,14 +1,14 @@
 //! Optional video outputs run outside the show and clock threads.
 use super::*;
+use pilotav_routing::Output;
 use std::{
     ffi::{CString, c_void},
     io::Write,
     process::{Command, Stdio},
     sync::mpsc,
 };
-const WIDTH: usize = 1280;
-const HEIGHT: usize = 720;
 pub struct Sink {
+    size: usize,
     tx: Option<mpsc::SyncSender<Bytes>>,
     status: Arc<Mutex<String>>,
 }
@@ -16,47 +16,60 @@ impl Sink {
     pub fn status(&self) -> String {
         self.status.lock().unwrap().clone()
     }
-    pub fn new(mode: String) -> Self {
+    pub fn new(out: Output) -> Self {
+        let size = out.bytes();
+        let mode = if !out.enabled || out.display() {
+            String::new()
+        } else {
+            out.mode.clone()
+        };
         let status = Arc::new(Mutex::new(mode.clone()));
         if mode.is_empty() {
-            return Self { tx: None, status };
+            return Self {
+                size,
+                tx: None,
+                status,
+            };
         }
         let (tx, rx) = mpsc::sync_channel::<Bytes>(1);
         let msg = status.clone();
         std::thread::spawn(move || {
             while let Ok(first) = rx.recv() {
                 *msg.lock().unwrap() = mode.clone();
-                if let Err(e) = run(&mode, first, &rx) {
+                if let Err(e) = run(&out, first, &rx) {
                     *msg.lock().unwrap() = format!("Error: {e}");
                     break;
                 }
             }
         });
         Self {
+            size,
             tx: Some(tx),
             status,
         }
     }
 }
-pub async fn frame(State(p): State<Shared>, bytes: Bytes) -> StatusCode {
-    if bytes.len() != WIDTH * HEIGHT * 4 {
-        return StatusCode::BAD_REQUEST;
-    }
-    match &p.sink.tx {
-        None => StatusCode::NOT_FOUND,
-        Some(tx) => match tx.try_send(bytes) {
-            Ok(()) => StatusCode::NO_CONTENT,
-            Err(mpsc::TrySendError::Full(_)) => StatusCode::TOO_MANY_REQUESTS,
-            Err(_) => StatusCode::SERVICE_UNAVAILABLE,
-        },
+impl Sink {
+    pub fn push(&self, bytes: Bytes) -> StatusCode {
+        if bytes.len() != self.size {
+            return StatusCode::BAD_REQUEST;
+        }
+        match &self.tx {
+            None => StatusCode::NOT_FOUND,
+            Some(tx) => match tx.try_send(bytes) {
+                Ok(()) => StatusCode::NO_CONTENT,
+                Err(mpsc::TrySendError::Full(_)) => StatusCode::TOO_MANY_REQUESTS,
+                Err(_) => StatusCode::SERVICE_UNAVAILABLE,
+            },
+        }
     }
 }
-fn run(mode: &str, first: Bytes, rx: &mpsc::Receiver<Bytes>) -> Result<()> {
+fn run(out: &Output, first: Bytes, rx: &mpsc::Receiver<Bytes>) -> Result<()> {
     let frames = std::iter::once(first).chain(std::iter::from_fn(|| {
         rx.recv_timeout(Duration::from_secs(2)).ok()
     }));
-    if mode == "omt" {
-        return omt(frames);
+    if out.mode == "omt" {
+        return omt(out, frames);
     }
     let mut cmd = Command::new(setting("FFMPEG", "ffmpeg"));
     cmd.args([
@@ -68,14 +81,15 @@ fn run(mode: &str, first: Bytes, rx: &mpsc::Receiver<Bytes>) -> Result<()> {
         "-pix_fmt",
         "rgba",
         "-s",
-        "1280x720",
+        &format!("{}x{}", out.width, out.height),
         "-r",
-        "30",
+        &out.fps.to_string(),
         "-i",
         "pipe:0",
         "-an",
     ]);
-    if let Some(addr) = mode.strip_prefix("srt:") {
+    if out.mode == "srt" {
+        let addr = &out.destination;
         let dest = addr.parse::<SocketAddr>()?;
         cmd.args([
             "-pix_fmt",
@@ -92,9 +106,16 @@ fn run(mode: &str, first: Bytes, rx: &mpsc::Receiver<Bytes>) -> Result<()> {
             "mpegts",
             &format!("srt://{dest}?mode=caller&pkt_size=1316"),
         ]);
-    } else if mode == "camera" {
+    } else if out.mode == "camera" {
         cmd = Command::new(setting("PYTHON", "python"));
-        cmd.args(["-u", "-c", include_str!("camera.py")]);
+        cmd.args([
+            "-u",
+            "-c",
+            include_str!("camera.py"),
+            &out.width.to_string(),
+            &out.height.to_string(),
+            &out.fps.to_string(),
+        ]);
     } else {
         return Err("Choose camera, omt or srt:IP:port".into());
     }
@@ -132,13 +153,20 @@ struct Frame {
     metadata: *mut u8,
     metadata_len: i32,
 }
-fn omt(frames: impl Iterator<Item = Bytes>) -> Result<()> {
-    let path = PathBuf::from(env::var("PILOTAV_LIBOMT")?);
+fn omt(out: &Output, frames: impl Iterator<Item = Bytes>) -> Result<()> {
+    let path = if let Some(path) = env::var_os("PILOTAV_LIBOMT") {
+        PathBuf::from(path)
+    } else {
+        env::current_exe()?.with_file_name(libloading::library_filename("omt"))
+    };
+    if !path.is_file() {
+        return Err("Install libomt and libvmx beside PilotAV Playback".into());
+    }
     if !path.is_absolute() {
         return Err("Supply the absolute libomt path".into());
     }
-    let name = CString::new(setting("OMT_NAME", "PilotAV"))?;
-    // SAFETY: Only load an operator-configured local runtime. The sender and
+    let name = CString::new(out.destination.as_bytes())?;
+    // SAFETY: Only load the locally installed runtime. The sender and
     // each contiguous BGRA buffer outlive the synchronous calls using them.
     unsafe {
         let lib = libloading::Library::new(path)?;
@@ -151,7 +179,7 @@ fn omt(frames: impl Iterator<Item = Bytes>) -> Result<()> {
         if handle.is_null() {
             return Err("OMT sender unavailable".into());
         }
-        let mut buf = vec![0; WIDTH * HEIGHT * 4];
+        let mut buf = vec![0; out.bytes()];
         for bytes in frames {
             buf.copy_from_slice(&bytes);
             for pixel in buf.chunks_exact_mut(4) {
@@ -161,12 +189,12 @@ fn omt(frames: impl Iterator<Item = Bytes>) -> Result<()> {
                 kind: 2,
                 timestamp: -1,
                 codec: 0x41524742,
-                width: WIDTH as i32,
-                height: HEIGHT as i32,
-                stride: (WIDTH * 4) as i32,
-                numerator: 30,
+                width: out.width as i32,
+                height: out.height as i32,
+                stride: (out.width * 4) as i32,
+                numerator: out.fps as i32,
                 denominator: 1,
-                aspect: 16. / 9.,
+                aspect: out.width as f32 / out.height as f32,
                 colorspace: 709,
                 data: buf.as_mut_ptr(),
                 len: buf.len() as i32,

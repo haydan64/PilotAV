@@ -11,7 +11,7 @@ async function launch(role, opts) {
     Object.entries(process.env).filter(([k]) => !k.startsWith("PILOTAV_")),
   );
   const p = spawn("target/debug/pilotav-" + role, [], {
-    env: { ...env, ...opts },
+    env: { ...env, PILOTAV_NO_BROWSER: "1", ...opts },
     windowsHide: true,
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -102,21 +102,33 @@ async function launch(role, opts) {
     await lobby.goto(other);
     await desk.click('[data-page="Playback"]');
     const row = desk.locator("#mediaDevices tr").filter({ hasText: "Lobby" });
-    assert.equal(await lobby.isDisabled("#start"), true);
+    assert.equal(await lobby.locator("button").count(), 0);
     await row.locator("[data-claim]").click();
     await desk
       .locator("#mediaDevices tr")
       .filter({ hasText: "Stage" })
       .locator("[data-claim]")
       .click();
-    await row.locator("[data-route]").click();
-    await desk.fill("#answer", "Lobby screen");
-    await desk.click('#question [value="ok"]');
+    async function setup(row, feed, extra = false) {
+      await row.locator("[data-setup]").click();
+      await desk.fill("#sharedFeed", feed);
+      await desk.fill("#outputGrace", "1");
+      await desk.fill("[name=volume]", "0");
+      if (extra) {
+        await desk.click("#addOutput");
+        const card = desk.locator(".destinationCard").last();
+        await card.locator("[name=source]").fill("Lobby screen");
+        await card.locator("[name=resolution]").selectOption("1920×1080");
+      }
+      await desk.click("#saveOutputs");
+      await desk.waitForSelector("#playbackSetup", { state: "hidden" });
+    }
+    await setup(row, "Lobby screen");
     await lobby.waitForFunction(() => data?.clock?.output === "Lobby screen");
-    assert.equal(await lobby.evaluate(() => data.clock.clips.length), 0);
-    await row.locator("[data-route]").click();
-    await desk.fill("#answer", "Program");
-    await desk.click('#question [value="ok"]');
+    assert.equal(await lobby.evaluate(() => data.active), false);
+    await setup(row, "Program");
+    const stage = desk.locator("#mediaDevices tr").filter({ hasText: "Stage" });
+    await setup(stage, "Program", true);
     await lobby.waitForFunction(() => data?.clock?.output === "Program");
     await desk.click('[data-page="Timeline"]');
     await desk.click("#mediaOpen");
@@ -160,15 +172,23 @@ async function launch(role, opts) {
     await desk.waitForSelector('[data-engine="1"] [data-media]');
     await lobby.waitForFunction(() => data?.clock?.clips?.[0]?.ready);
     await desk.click('[data-page="Playback"]');
-    await lobby.check("#mute");
-    await lobby.click("#start");
+    async function start(row) {
+      await row.locator("[data-run]").click();
+      await desk.click('#question [value="ok"]');
+    }
+    await start(row);
     await lobby.waitForFunction(() => Math.abs(report.frame - 14) < 0.04);
     const page = await browser.newPage();
     page.on("pageerror", console.error);
     page.setDefaultTimeout(10000);
     await page.goto(local);
-    await page.check("#mute");
-    await page.click("#start");
+    await start(stage);
+    const aux = await browser.newPage();
+    await aux.goto(local + "?channel=1");
+    await aux.waitForFunction(
+      () => running && canvas.width === 1920 && data.clock.clips.length === 0,
+    );
+    assert.equal(await aux.evaluate(() => data.channel.volume), 0);
     const read = async () =>
       (await api("playback/link")).find((d) => d.name === "Stage")?.report
         ?.renderer;
@@ -202,6 +222,8 @@ async function launch(role, opts) {
       body: JSON.stringify({ id: "different-computer" }),
     });
     assert.equal(duplicate.status, 401);
+    await row.locator("[data-run]").click();
+    await lobby.waitForFunction(() => !running && layers.size === 0);
     await row.locator("[data-remove]").click();
     await desk.click('#question [value="ok"]');
     await lobby.waitForFunction(() => data?.clock?.revoked);
@@ -216,11 +238,7 @@ async function launch(role, opts) {
     await wait((r) => Math.abs(r.frame - 3.5) < 0.04);
     assert.equal((await api("state")).armed, false);
     children[0].kill();
-    await page.waitForFunction(() =>
-      document
-        .querySelector("#position")
-        .textContent.includes("Connection lost"),
-    );
+    await page.waitForFunction(() => report.error === "Lost Show connection");
     await page.waitForTimeout(1500);
     assert.equal(await page.evaluate(() => layers.size), 0);
     console.log("Playback passed");

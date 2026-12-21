@@ -4,158 +4,83 @@
 />
 <title>PilotAV Playback</title>
 <style>
-  * {
-    box-sizing: border-box;
-  }
-  body {
+  html,
+  body,
+  canvas {
     margin: 0;
-    background: #0e151e;
-    color: #e7f0fa;
-    font: 14px system-ui;
-  }
-  header,
-  footer {
-    padding: 14px 20px;
-    display: flex;
-    gap: 14px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  b {
-    letter-spacing: 0.04em;
-  }
-  strong {
-    color: #55e1de;
-  }
-  button,
-  select {
-    background: #213346;
-    color: inherit;
-    border: 1px solid #455a70;
-    border-radius: 6px;
-    padding: 9px 14px;
-    font: inherit;
-    cursor: pointer;
-  }
-  button:first-of-type {
-    margin-left: auto;
-    background: #5ae1d6;
-    color: #082125;
-    font-weight: 650;
+    width: 100%;
+    height: 100%;
+    background: black;
+    overflow: hidden;
+    cursor: none;
   }
   canvas {
-    width: 100%;
-    height: calc(100vh - 144px);
-    background: black;
     display: block;
     object-fit: contain;
   }
-  canvas:fullscreen {
-    height: 100vh;
-  }
-  output {
-    font-variant-numeric: tabular-nums;
-  }
-  #error {
-    color: #ffc57e;
-  }
 </style>
-<header>
-  <b>PilotAV <strong>Playback</strong></b
-  ><span id="route"></span> <button id="start" disabled>Start output</button
-  ><label><input type="checkbox" id="mute" /> Mute</label>
-  <button id="displays">Displays</button
-  ><select hidden id="screen"></select>
-  <button id="full">Fullscreen</button>
-</header>
 <canvas width="1280" height="720"></canvas>
-<footer>
-  <output id="position">Waiting for Show Engine</output><span id="cache"></span
-  ><span id="error"></span>
-</footer>
 <script>
-  const el = (id) => document.getElementById(id),
+  const query = location.search,
     canvas = document.querySelector("canvas"),
     ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
   let running = false,
     data,
     stamp = 0,
-    screens = [],
+    tick = 0,
     layers = new Map(),
-    last = 0,
     sending = false,
     report = {},
     drops = 0;
-  el("displays").onclick = async () => {
-    try {
-      screens = (await window.getScreenDetails()).screens;
-      el("screen").replaceChildren(
-        ...screens.map(
-          (s, i) => new Option(s.label || "Display " + (i + 1), i),
-        ),
-      );
-      el("screen").hidden = false;
-    } catch {
-      el("error").textContent =
-        "Move this window to your display, then choose Fullscreen.";
-    }
-  };
-  el("full").onclick = () =>
-    canvas
-      .requestFullscreen({ screen: screens[+el("screen").value] })
-      .catch(() => canvas.requestFullscreen());
   function remove(key, v) {
     v.pause();
     v.removeAttribute("src");
     v.load();
     layers.delete(key);
   }
-  el("start").onclick = () => {
-    running = !running;
-    if (running) {
-      if (navigator.wakeLock)
-        navigator.wakeLock
-          .request("screen")
-          .then((x) => (window.lock = x))
-          .catch(() => {});
-    } else {
-      window.lock?.release();
-      for (const [k, v] of layers) remove(k, v);
-      ctx.clearRect(0, 0, 1280, 720);
-    }
-    el("start").textContent = running ? "Stop output" : "Start output";
-  };
+  function stop() {
+    running = false;
+    for (const [k, v] of layers) remove(k, v);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    report = { running: false };
+  }
   async function poll() {
     try {
       const now = performance.now(),
-        r = await fetch("clock", {
+        r = await fetch("clock" + query, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(report),
           signal: AbortSignal.timeout(750),
         });
-      const previous = data?.clock?.stop;
       data = await r.json();
-      if (running && (data.clock?.revoked || previous !== data.clock?.stop))
-        el("start").click();
-      el("start").disabled = !data.clock || !!data.clock.revoked;
-      if (!data.clock)
-        el("position").textContent = data.claimed
-          ? "Reconnecting to " + data.host
-          : "Waiting for Claim in Playback on " + data.host;
       stamp = (now + performance.now()) / 2;
-      el("route").textContent =
-        data.output + (data.sink ? " · " + data.sink : "");
-      el("cache").textContent = data.transfer || "Output disabled";
-    } catch {}
+      if (!data.active || data.clock?.revoked) {
+        if (running) stop();
+      } else {
+        if (
+          canvas.width !== data.channel.width ||
+          canvas.height !== data.channel.height
+        ) {
+          canvas.width = data.channel.width;
+          canvas.height = data.channel.height;
+        }
+        running = true;
+      }
+    } catch {
+      if (performance.now() - stamp > 1500) {
+        stop();
+        data = null;
+      }
+    }
     setTimeout(poll, 33);
   }
   async function sendFrame() {
     sending = true;
     try {
-      const r = await fetch("frame", {
+      const r = await fetch("frame" + query, {
         method: "POST",
-        body: ctx.getImageData(0, 0, 1280, 720).data,
+        body: ctx.getImageData(0, 0, canvas.width, canvas.height).data,
         signal: AbortSignal.timeout(500),
       });
       if (!r.ok) drops++;
@@ -167,27 +92,18 @@
   }
   function render(now) {
     requestAnimationFrame(render);
-    if (!data?.clock) return;
-    if (data.clock.revoked) {
-      if (running) el("start").click();
-      el("position").textContent =
-        "Released · close and restart Playback to join another Show Engine";
-      return;
-    }
+    if (!data?.clock || !running) return;
+    const interval = 1000 / data.channel.fps;
+    if (now - tick < interval - 1) return;
+    tick = now - tick > 2 * interval ? now : tick + interval;
     const age = data.age + Math.max(0, (now - stamp) / 1000),
       c = data.clock,
       fade = Math.min(1, Math.max(0, 1 + data.grace - age)),
       time = c.position + (c.playing ? age : 0);
-    el("position").textContent =
-      (age > 0.9 ? "Connection lost · " : running ? "" : "Standby · ") +
-      (c.playing ? "Play " : "Hold ") +
-      time.toFixed(3) +
-      " s";
     report = { running, position: time, drops, active: 0 };
-    if (!running) return;
     const active = new Set();
     ctx.fillStyle = "black";
-    ctx.fillRect(0, 0, 1280, 720);
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
     let error = "";
     for (const [i, x] of c.clips.entries()) {
       if (!fade || time < x.from - 2 || time >= x.until) continue;
@@ -236,15 +152,17 @@
           a.fade_out ? (a.length - local) / a.fade_out : 1,
         ),
       );
-      v.volume = level * a.volume * fade;
-      v.muted = el("mute").checked;
+      v.volume = (level * a.volume * fade * data.channel.volume) / 100;
+      v.muted =
+        data.channel.volume === 0 ||
+        !["fullscreen", "window"].includes(data.channel.mode);
       if (play && v.paused && v.readyState >= 2 && !v.pending) {
         v.pending = true;
         v.play()
           .catch(() => (v.blocked = true))
           .finally(() => (v.pending = false));
       }
-      if (v.blocked) error = "Playback blocked. Stop and start output.";
+      if (v.blocked) error = "Browser blocked playback";
       if (play && !v.paused)
         v.playbackRate =
           Math.abs(diff) < 0.025
@@ -273,14 +191,11 @@
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.globalAlpha = 1;
     }
-    if (data.sink && !data.sink.startsWith("Error") && now - last >= 32) {
-      last = now;
+    if (data.sink && !data.sink.startsWith("Error")) {
       if (!sending) sendFrame();
       else drops++;
     }
-    report.error = error;
-    el("error").textContent =
-      error + (drops ? " · Adapter drops " + drops : "");
+    report.error = error || (age > 0.9 ? "Lost Show connection" : "");
   }
   poll();
   requestAnimationFrame(render);

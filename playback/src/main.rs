@@ -1,4 +1,5 @@
 mod cli;
+mod managed;
 mod output;
 mod pair;
 use axum::{
@@ -41,13 +42,11 @@ struct Player {
     claimed: AtomicBool,
     id: String,
     name: String,
-    output: String,
+    boot: String,
     ready: Mutex<HashSet<String>>,
     transfer: Mutex<String>,
-    report: Mutex<Option<(Instant, Value)>>,
+    manager: Mutex<managed::Manager>,
     clock: Mutex<Option<(Instant, Value)>>,
-    grace: f64,
-    sink: output::Sink,
 }
 type Shared = Arc<Player>;
 fn random() -> String {
@@ -95,7 +94,15 @@ impl Player {
         Ok(r.into_body())
     }
     async fn poll(&self) -> Result<()> {
-        let report = json!({"id":self.id,"name":self.name,"output":self.output,"version":env!("CARGO_PKG_VERSION"),"transfer":*self.transfer.lock().unwrap(),"renderer":self.report.lock().unwrap().as_ref().filter(|(at,_)|at.elapsed().as_secs()<3).map(|(_,r)|r)});
+        let report = {
+            let mut manager = self.manager.lock().unwrap();
+            let outputs = manager.telemetry();
+            let renderer = outputs
+                .iter()
+                .find(|o| o["running"] == true)
+                .or(outputs.first());
+            json!({"id":self.id,"name":self.name,"boot":self.boot,"screens":manager.screens,"version":env!("CARGO_PKG_VERSION"),"transfer":*self.transfer.lock().unwrap(),"renderer":renderer,"outputs":outputs})
+        };
         let now = Instant::now();
         let challenge = random();
         let body = self
@@ -110,8 +117,9 @@ impl Player {
         if envelope["pending"] == true && !self.claimed.load(Ordering::Acquire) {
             return Ok(());
         }
-        let mut v = pair::verify(&self.secret, &challenge, envelope)?;
+        let v = pair::verify(&self.secret, &challenge, envelope)?;
         if v["released"] == true {
+            self.manager.lock().unwrap().apply(None, &self.root);
             self.local.reset()?;
             *self.clock.lock().unwrap() = Some((
                 Instant::now(),
@@ -124,9 +132,15 @@ impl Player {
             self.claimed.store(true, Ordering::Release);
             println!("  Claimed by {}. Output: {}", self.host, v["output"]);
         }
-        let route = v["output"].as_str().unwrap_or(&self.output).to_owned();
-        let clips = v["clips"].as_array_mut().ok_or("Invalid schedule")?;
-        clips.retain(|x| x["clip"]["output"] == route);
+        let cfg: pilotav_routing::Config = serde_json::from_value(v["config"].clone())?;
+        if !cfg.valid() || !v["clips"].is_array() {
+            return Err("Invalid configuration from Show Engine".into());
+        }
+        let enabled = v["active"] == true;
+        self.manager
+            .lock()
+            .unwrap()
+            .apply(enabled.then_some(cfg), &self.root);
         *self.clock.lock().unwrap() = Some((now + now.elapsed() / 2, v));
         Ok(())
     }
@@ -215,23 +229,47 @@ impl Player {
         }
     }
 }
-async fn clock(State(p): State<Shared>, Json(report): Json<Value>) -> Json<Value> {
-    if report.to_string().len() < 1500 {
-        *p.report.lock().unwrap() = Some((Instant::now(), report));
-    }
+#[derive(serde::Deserialize)]
+struct Channel {
+    #[serde(default)]
+    channel: usize,
+}
+async fn frame(
+    State(p): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<Channel>,
+    bytes: Bytes,
+) -> StatusCode {
+    p.manager.lock().unwrap().frame(q.channel, bytes)
+}
+async fn clock(
+    State(p): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<Channel>,
+    Json(report): Json<Value>,
+) -> Json<Value> {
+    let status = p.manager.lock().unwrap().report(q.channel, report);
     let lock = p.clock.lock().unwrap();
     let Some((at, v)) = &*lock else {
         return Json(
-            json!({"offline":true,"output":p.output,"host":p.host,"claimed":p.claimed.load(Ordering::Acquire)}),
+            json!({"offline":true,"host":p.host,"claimed":p.claimed.load(Ordering::Acquire)}),
         );
     };
     let ready = p.ready.lock().unwrap();
     let mut clock = v.clone();
-    for x in clock["clips"].as_array_mut().unwrap() {
-        x["ready"] = json!(ready.contains(x["clip"]["hash"].as_str().unwrap_or("")))
+    let out = &v["config"]["outputs"][q.channel];
+    let source = out["source"].as_str().unwrap_or("");
+    let active = v["active"] == true && out["enabled"] == true;
+    if let Some(clips) = clock["clips"].as_array_mut() {
+        clips.retain_mut(|x| {
+            x["ready"] = json!(ready.contains(x["clip"]["hash"].as_str().unwrap_or("")));
+            if source.is_empty() {
+                !x["receiver"].is_null() || x["clip"]["output"] == v["output"]
+            } else {
+                x["receiver"].is_null() && x["clip"]["output"] == source
+            }
+        });
     }
     Json(
-        json!({"clock":clock,"age":at.elapsed().as_secs_f64(),"grace":p.grace,"transfer":*p.transfer.lock().unwrap(),"output":clock["output"].as_str().unwrap_or(&p.output),"sink":p.sink.status()}),
+        json!({"clock":clock,"channel":out,"active":active,"age":at.elapsed().as_secs_f64(),"grace":v["config"]["grace"].as_f64().unwrap_or(3.),"sink":status}),
     )
 }
 fn range(header: Option<&str>, size: u64) -> Option<(u64, u64)> {
@@ -312,11 +350,11 @@ async fn run() -> Result<()> {
     let claimed = owner.is_some();
     if cli::interactive() {
         println!(
-            "\n  PilotAV  /  Playback   v{}\n  Type Q to quit. Output stays off until you click Start output.",
+            "\n  PilotAV  /  Playback   v{}\n  Configure and start outputs from Show Engine > Playback.",
             env!("CARGO_PKG_VERSION")
         );
     }
-    let output = setting("OUTPUT", "Program");
+
     let root = PathBuf::from(setting("CACHE", "pilotav-cache"));
     fs::create_dir_all(&root)
         .await
@@ -352,10 +390,6 @@ async fn run() -> Result<()> {
             secret: random(),
         }
     };
-    let grace = setting("GRACE", "3").parse::<f64>()?;
-    if !(0.25..=300.).contains(&grace) {
-        return Err("Invalid grace".into());
-    }
     let port = setting("PLAYBACK_PORT", "8732")
         .parse::<u16>()
         .map_err(|_| "Check PILOTAV_PLAYBACK_PORT")?;
@@ -364,6 +398,8 @@ async fn run() -> Result<()> {
      Err(e) if e.kind()==std::io::ErrorKind::AddrInUse=>return Err(format!("Port {port} is in use. Check for an existing Playback window or choose another PILOTAV_PLAYBACK_PORT.").into()),
      Err(e)=>return Err(e.into())
     };
+    let path = format!("/{}", random());
+    let url = format!("http://{}{path}/", listener.local_addr()?);
     let player = Player {
         host: pair.host,
         key: pair.key,
@@ -372,19 +408,17 @@ async fn run() -> Result<()> {
         local,
         claimed: AtomicBool::new(claimed),
         root,
-        output,
+        boot: random(),
         name: setting(
             "PLAYER_NAME",
             &env::var("COMPUTERNAME")
                 .or_else(|_| env::var("HOSTNAME"))
                 .unwrap_or_else(|_| "PilotAV Playback".into()),
         ),
-        grace,
         ready: Mutex::default(),
         transfer: Mutex::default(),
-        report: Mutex::default(),
+        manager: Mutex::new(managed::Manager::new(url.clone())),
         clock: Mutex::default(),
-        sink: output::Sink::new(cli::adapter()?),
     };
     if !claimed {
         println!(
@@ -393,7 +427,17 @@ async fn run() -> Result<()> {
         )
     }
     let p = Arc::new(player);
+    println!("  Local renderer {url}");
     tokio::spawn(p.clone().sync());
+    let screens = p.clone();
+    tokio::spawn(async move {
+        loop {
+            sleep(Duration::from_secs(8)).await;
+            if let Ok(list) = tokio::task::spawn_blocking(managed::displays).await {
+                screens.manager.lock().unwrap().screens = list;
+            }
+        }
+    });
     let q = p.clone();
     tokio::spawn(async move {
         let mut last = None;
@@ -434,17 +478,6 @@ async fn run() -> Result<()> {
             .await;
         }
     });
-    let path = format!("/{}", random());
-    let url = format!("http://{}{path}/", listener.local_addr()?);
-    println!("Open Playback on this computer at {url}");
-    if cli::interactive() {
-        println!(
-            "  Keep this window open. Click Start output in the browser when ready.\n  If the browser did not open, copy the link above into Chrome or Edge.\n  Press Ctrl+C to stop Playback."
-        );
-        if env::var_os("PILOTAV_NO_BROWSER").is_none() {
-            cli::open(&url)
-        }
-    }
     let app = Router::new()
         .route(
             &format!("{path}/"),
@@ -457,7 +490,7 @@ async fn run() -> Result<()> {
                 .route("/file/{hash}", get(file))
                 .route(
                     "/frame",
-                    post(output::frame).layer(axum::extract::DefaultBodyLimit::max(10 << 20)),
+                    post(frame).layer(axum::extract::DefaultBodyLimit::max(10 << 20)),
                 ),
         )
         .with_state(p);
