@@ -1716,8 +1716,23 @@ function clearDrop() {
 $("roll").ondragend = () => {
   drag = null;
   clearDrop();
+  showSnapLine(null);
   $("snapGuide")?.remove();
 };
+function showSnapLine(edge) {
+  let guide = $("edgeGuide");
+  if (edge == null) {
+    guide?.remove();
+    return;
+  }
+  if (!guide) {
+    guide = document.createElement("div");
+    guide.id = "edgeGuide";
+    guide.style.height = $("head").style.height;
+    $("roll").append(guide);
+  }
+  guide.style.left = num("labels") + edge * num("zoom") + "px";
+}
 function dropStart(e, lane, d) {
   const c = current().tracks[d.track].clips[d.remove],
     z = num("zoom");
@@ -1729,18 +1744,35 @@ function dropStart(e, lane, d) {
         1000,
     ) / 1000,
   );
-  const start = snapTime(
-    raw,
-    c.length,
-    current().tracks[+lane.dataset.tr].clips,
-    z,
-    e.ctrlKey,
-    +lane.dataset.tr === d.track && !e.altKey ? d.remove : -1,
+  return snapTimeline(current(), raw, z, {
+    length: c.length,
+    destination: +lane.dataset.tr,
+    exclude: e.altKey ? null : c,
+    bypass: e.ctrlKey,
+  });
+}
+function sceneDrop(e, lane, d) {
+  const zoom = num("zoom");
+  const raw = Math.max(
+    0,
+    Math.round(
+      ((e.clientX - d.dx - lane.getBoundingClientRect().left - num("labels")) *
+        1000) /
+        zoom,
+    ) / 1000,
   );
-  return { raw, start };
+  return snapTimeline(current(), raw, zoom, { scene: true, bypass: e.ctrlKey });
 }
 $("roll").ondragover = (e) => {
   if (drag) e.preventDefault();
+  if (drag?.scene != null) {
+    const lane = e.target.closest(".obsLane");
+    showSnapLine(
+      lane && drag.rev === state.rev && drag.index === index()
+        ? sceneDrop(e, lane, drag).edge
+        : null,
+    );
+  }
   if (drag?.row != null) {
     clearDrop();
     const lane = e.target.closest("[data-tr]");
@@ -1751,6 +1783,7 @@ $("roll").ondragover = (e) => {
   }
 };
 $("roll").ondrop = (e) => {
+  showSnapLine(null);
   $("snapGuide")?.remove();
   e.preventDefault();
   if (drag?.row != null) {
@@ -1767,17 +1800,7 @@ $("roll").ondrop = (e) => {
     drag = null;
     const lane = e.target.closest(".obsLane");
     if (!lane || d.rev !== state.rev || d.index !== index()) return;
-    const start = Math.max(
-      0,
-      Math.round(
-        ((e.clientX -
-          d.dx -
-          lane.getBoundingClientRect().left -
-          num("labels")) *
-          100) /
-          num("zoom"),
-      ) / 100,
-    );
+    const { start } = sceneDrop(e, lane, d);
     saveSceneChange(d, { ...d.track.clips[d.scene], start });
     return;
   }
@@ -2835,10 +2858,12 @@ function installClipMove() {
   let move;
   function cancel() {
     move = null;
+    showSnapLine(null);
     $("snapGuide")?.remove();
   }
   function project(e) {
     if (!move || move.id !== e.pointerId) return;
+    showSnapLine(null);
     $("snapGuide")?.remove();
     if (move.rev !== state.rev || move.index !== index()) {
       cancel();
@@ -2858,19 +2883,20 @@ function installClipMove() {
       (source.target.startsWith("@") && dest.target !== source.target)
     )
       return;
-    const { raw, start } = dropStart(e, lane, move);
+    const { edge, start } = dropStart(e, lane, move);
+    showSnapLine(edge);
     const guide = document.createElement("i");
     guide.id = "snapGuide";
     guide.style.left = num("labels") + start * num("zoom") + "px";
     guide.style.width = c.length * num("zoom") + "px";
-    guide.classList.toggle("snapped", start !== raw);
+    guide.classList.toggle("snapped", edge !== null);
     lane.append(guide);
     tell(
       (e.altKey ? "Copy" : "Move") +
         " · " +
         start.toFixed(3) +
         " s" +
-        (start !== raw ? " · Snapped" : ""),
+        (edge !== null ? " · Snapped" : ""),
     );
     return {
       op: "clip",

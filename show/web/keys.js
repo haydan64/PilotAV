@@ -98,20 +98,48 @@ function setGraphKey(clip, param, which, time, value) {
 if (typeof module !== "undefined")
   Object.assign(module.exports, { resizeClip, setGraphKey });
 
-function snapTime(start, length, clips, zoom, bypass = false, exclude = -1) {
-  if (bypass) return start;
-  let closest = start,
+// A clip may butt up to neighbours in its own lane. Across lanes either
+// edge can line up with either edge. A marker has only one moving point.
+function snapTimeline(
+  timeline,
+  raw,
+  zoom,
+  { length = 0, destination, exclude, bypass = false, scene = false } = {},
+) {
+  let start = raw,
+    edge = null,
     limit = 9 / zoom;
-  clips.forEach((c, i) => {
-    if (i === exclude) return;
-    for (const candidate of [c.start - length, c.start + c.length]) {
-      const distance = Math.abs(start - candidate);
-      if (candidate >= 0 && distance < limit) {
-        closest = candidate;
-        limit = distance;
+  if (bypass) return { start, edge };
+  function consider(at, offset) {
+    const candidate = at - offset,
+      distance = Math.abs(raw - candidate);
+    if (candidate >= 0 && distance < limit) {
+      start = candidate;
+      edge = at;
+      limit = distance;
+    }
+  }
+  function lane(track, same) {
+    for (const c of track.clips) {
+      if (c === exclude) continue;
+      const end = c.start + c.length;
+      consider(c.start, length);
+      consider(end, 0);
+      if (!same && length) {
+        consider(c.start, 0);
+        consider(end, length);
       }
     }
-  });
-  return closest;
+  }
+  const local = timeline.tracks[destination];
+  if (local) lane(local, true);
+  for (const track of timeline.tracks) if (track !== local) lane(track, false);
+  // OBS scenes run to the next scene. The final scene has no fixed end.
+  if (!scene)
+    for (const c of timeline.obs_track?.clips ?? []) {
+      consider(c.start, 0);
+      if (length) consider(c.start, length);
+    }
+  return { start, edge };
 }
-if (typeof module !== "undefined") module.exports.snapTime = snapTime;
+if (typeof module !== "undefined") module.exports.snapTimeline = snapTimeline;

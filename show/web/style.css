@@ -558,6 +558,8 @@ dialog::backdrop {
   height: 40px;
 }
 .ruler .cueFlag {
+  cursor: grab;
+  touch-action: none;
   top: 18px;
   height: 21px;
   background: transparent;
@@ -1392,6 +1394,24 @@ button[aria-label] .deskIcon:only-child {
   color: #9ed3b8;
   border: 0;
   background: none;
+}
+#edgeGuide {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  pointer-events: none;
+  background: var(--amber);
+  box-shadow: 0 0 5px #efbd6880;
+  z-index: 3;
+}
+.ruler .cueFlag.moving {
+  z-index: 2;
+  cursor: grabbing;
+  background: #46381e;
+}
+.ruler .cueFlag.moving.snapped {
+  color: #181512;
+  background: var(--amber);
 }
 #snapGuide {
   position: absolute;

@@ -69,7 +69,10 @@ function installTimelineCues() {
           '<button class="cueFlag" data-cue-index="' +
           i +
           '" title="' +
-          esc(detail(m)) +
+          esc(
+            detail(m) +
+              " · Click to edit, drag to move, Ctrl to bypass snapping",
+          ) +
           '" aria-label="Edit ' +
           esc(detail(m)) +
           '" style="left:' +
@@ -85,6 +88,117 @@ function installTimelineCues() {
       })
       .join("");
   }
+  const roll = $("roll");
+  let drag = null,
+    blockClick = false;
+  function cancelDrag() {
+    if (!drag) return;
+    const { flag, left, active } = drag;
+    blockClick = active;
+    drag = null;
+    flag.classList.remove("moving", "snapped");
+    flag.style.left = left;
+    showSnapLine(null);
+  }
+  roll.addEventListener("pointerdown", (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    blockClick = false;
+    const flag = e.target.closest("[data-cue-index]");
+    if (!flag || drag || pending || busy || !operator()) return;
+    const i = +flag.dataset.cueIndex;
+    drag = {
+      flag,
+      i,
+      left: flag.style.left,
+      x: e.clientX,
+      scroll: roll.scrollLeft,
+      pointer: e.pointerId,
+      rev: state.rev,
+      ti: index(),
+      timeline: current(),
+      active: false,
+    };
+    flag.setPointerCapture(e.pointerId);
+  });
+  function project(e) {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    const d = drag;
+    if (d.rev !== state.rev || d.ti !== index() || !d.flag.isConnected) {
+      cancelDrag();
+      return;
+    }
+    const dx = e.clientX - d.x + roll.scrollLeft - d.scroll;
+    if (!d.active && Math.abs(dx) < 3) return;
+    d.active = true;
+    const zoom = num("zoom"),
+      marker = d.timeline.markers[d.i];
+    const raw = Math.max(
+      0,
+      Math.round((marker.time + dx / zoom) * 1000) / 1000,
+    );
+    const { start, edge } = snapTimeline(d.timeline, raw, zoom, {
+      bypass: e.ctrlKey,
+    });
+    d.flag.style.left = num("labels") + start * zoom + "px";
+    d.flag.classList.add("moving");
+    d.flag.classList.toggle("snapped", edge !== null);
+    showSnapLine(edge);
+    tell(
+      label(marker) +
+        " · " +
+        start.toFixed(3) +
+        " s" +
+        (edge !== null ? " · Snapped" : ""),
+    );
+    return start;
+  }
+  roll.addEventListener("pointermove", project);
+  roll.addEventListener("pointerup", async (e) => {
+    if (!drag || e.pointerId !== drag.pointer) return;
+    const d = drag,
+      time = project(e);
+    cancelDrag();
+    if (time == null) return;
+    const markers = d.timeline.markers.slice(),
+      marker = markers[d.i];
+    if (time === marker.time) return;
+    if (markers.some((m, j) => j !== d.i && Math.abs(m.time - time) < 1e-8))
+      return tell("Another cue is already at that time.", true);
+    markers[d.i] = { ...marker, time };
+    markers.sort((a, b) => a.time - b.time);
+    if (
+      state.playing[d.ti] &&
+      !(await ask(
+        "Move this cue during playback? This may change where the timeline pauses or loops.",
+      ))
+    )
+      return;
+    if (await send({ op: "markers", index: d.ti, rev: d.rev, markers })) {
+      jump.value = String(marker.number);
+      tell(label(marker) + " moved to " + time.toFixed(3) + " s");
+    }
+  });
+  roll.addEventListener(
+    "click",
+    (e) => {
+      if (blockClick && e.detail && e.target.closest("[data-cue-index]")) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        blockClick = false;
+      }
+    },
+    true,
+  );
+  for (const event of ["pointercancel", "lostpointercapture"])
+    roll.addEventListener(event, (e) => {
+      if (drag?.pointer === e.pointerId) cancelDrag();
+    });
+  document.addEventListener("keydown", (e) => {
+    if (drag && e.key === "Escape") {
+      cancelDrag();
+      tell("Cue move canceled");
+    }
+  });
   function go(i) {
     const m = current()?.markers[i];
     if (m && operator())
