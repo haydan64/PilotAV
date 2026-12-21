@@ -144,3 +144,27 @@ assert.equal(
   }).edge,
   null,
 );
+
+const { previewPoints } = require("../show/web/keys.js");
+const intensity = [
+  { time: 0, value: 0 },
+  { time: 342, value: 0 },
+  { time: 342.125, value: 100, curve: "Hold" },
+  { time: 342.25, value: 0 },
+];
+for (const zoom of [4, 40, 256]) {
+  const points = previewPoints({ intensity }, 12, 360, zoom);
+  assert.deepEqual(
+    points.map(({ x, values }) => [x / zoom, values.intensity]),
+    [[0, 0], [330, 0], [330.125, 100], [330.25, 100], [330.25, 0], [360, 0]],
+  );
+}
+const red = [{ time: 342, value: 0, curve: "Smooth" }, { time: 342.5, value: 100 }];
+const mixed = previewPoints({ intensity, red }, 342.0625, 0.25, 256);
+assert.equal(mixed[0].values.intensity, 50);
+assert.equal(mixed.find((p) => p.x === 16).values.red, 15.625);
+assert.deepEqual(mixed.filter((p) => p.x === 48).map((p) => p.values), [
+  { intensity: 100, red: 50 },
+  { intensity: 0, red: 50 },
+]);
+assert.equal(previewPoints({ intensity }, 342.25, 1, 10)[0].values.intensity, 0);

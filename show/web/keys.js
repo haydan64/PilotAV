@@ -172,3 +172,62 @@ function snapTrim(timeline, track, j, edge, raw, zoom, bypass) {
 }
 if (typeof module !== "undefined")
   Object.assign(module.exports, { snapTimeline, snapTrim });
+
+function interpolate(a, t, before = false) {
+  if (!a?.length) return 100;
+  let i = 0,
+    hi = a.length;
+  while (i < hi) {
+    const mid = Math.floor((i + hi) / 2);
+    if (a[mid].time < t || (!before && a[mid].time === t)) i = mid + 1;
+    else hi = mid;
+  }
+  if (i === a.length) return a.at(-1).value;
+  if (!i) return a[0].value;
+  const x = a[i - 1],
+    y = a[i],
+    w = (t - x.time) / (y.time - x.time);
+  return (
+    x.value +
+    (y.value - x.value) *
+      (x.curve === "Hold" ? 0 : x.curve === "Smooth" ? w * w * (3 - 2 * w) : w)
+  );
+}
+
+// Keep every key at its source timestamp, even for a very short fade in a
+// long clip. A hold needs two values at the same x to draw a vertical step.
+function previewPoints(keys, offset, length, zoom) {
+  const end = offset + length;
+  const times = new Set([offset, end]);
+  const jumps = new Set();
+  const channels = Object.entries(keys);
+  let curved = channels.length > 1; // RGB multiplied by intensity
+  for (const [, list] of channels) {
+    for (let i = 0; i < list.length; i++) {
+      const { time, curve } = list[i];
+      if (curve === "Smooth") curved = true;
+      if (time <= offset || time > end) continue;
+      times.add(time);
+      if (list[i - 1]?.curve === "Hold") jumps.add(time);
+    }
+  }
+  const points = [];
+  function sample(time, before = false) {
+    const values = {};
+    for (const [k, list] of channels) values[k] = interpolate(list, time, before);
+    points.push({ x: (time - offset) * zoom, values });
+  }
+  let prev = offset;
+  for (const time of [...times].sort((a, b) => a - b)) {
+    if (curved) {
+      const steps = Math.min(32, Math.ceil(((time - prev) * zoom) / 2));
+      for (let i = 1; i < steps; i++) sample(prev + ((time - prev) * i) / steps);
+    }
+    if (jumps.has(time)) sample(time, true);
+    sample(time);
+    prev = time;
+  }
+  return points;
+}
+if (typeof module !== "undefined")
+  Object.assign(module.exports, { previewPoints });

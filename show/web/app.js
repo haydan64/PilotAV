@@ -1411,37 +1411,16 @@ $("paste").onclick = () =>
   clipboard && put({ ...clipboard, start: num("start") }, false);
 $("delete").onclick = () => selectedClip && put(null, true);
 $("zoom").oninput = $("labels").oninput = () => renderTimeline(true);
-function interpolate(a, t) {
-  if (!a?.length) return 100;
-  let i = 0,
-    hi = a.length;
-  while (i < hi) {
-    const mid = Math.floor((i + hi) / 2);
-    if (a[mid].time <= t) i = mid + 1;
-    else hi = mid;
-  }
-  if (i === a.length) return a.at(-1).value;
-  if (!i) return a[0].value;
-  const x = a[i - 1],
-    y = a[i],
-    w = (t - x.time) / (y.time - x.time);
-  return (
-    x.value +
-    (y.value - x.value) *
-      (x.curve === "Hold" ? 0 : x.curve === "Smooth" ? w * w * (3 - 2 * w) : w)
-  );
-}
-function paint(c) {
+function paint(c, z) {
   if (c.effects?.length) return "linear-gradient(115deg,#125466,#253b5e)";
   if (!Object.keys(c.keys).length) return "#526178";
-  const stops = [];
-  for (let j = 0; j <= 16; j++) {
-    const p = {};
-    for (const [k, a] of Object.entries(c.keys))
-      p[k] = interpolate(a, c.offset + (c.length * j) / 16);
-    stops.push(color(p));
-  }
-  return "linear-gradient(90deg," + stops.join(",") + ")";
+  const keys = {};
+  for (const k of ["intensity", "red", "green", "blue"])
+    if (c.keys[k]?.length) keys[k] = c.keys[k];
+  const stops = previewPoints(keys, c.offset, c.length, z)
+    .map(({ x, values }) => color(values) + " " + x + "px")
+    .join(",");
+  return "linear-gradient(90deg," + stops + ") border-box";
 }
 const drawWaveforms = waveformView($("roll"), () => token);
 function renderTimeline(changed) {
@@ -1662,9 +1641,9 @@ function renderTimeline(changed) {
           's" style="left:' +
           (l + c.start * z) +
           "px;width:" +
-          Math.max(2, c.length * z - 2) +
+          Math.max(2, c.length * z) +
           "px;background:" +
-          paint(c) +
+          paint(c, z) +
           '">' +
           clipDecorations(c, tr, z) +
           '<i data-edge="left" title="Drag start"></i><i data-edge="right" title="Drag end"></i></button>';
@@ -2971,15 +2950,8 @@ function graph(c, k, z) {
   if (!Array.isArray(keys)) return overlay;
   const x = (a) => (a.time - c.offset) * z,
     y = (v) => 48 - v * 0.44;
-  const points = [0, c.length];
-  for (const a of keys)
-    if (a.time >= c.offset && a.time <= c.offset + c.length)
-      points.push(a.time - c.offset);
-  const samples = Math.min(500, Math.ceil((c.length * z) / 3));
-  for (let i = 1; i < samples; i++) points.push((c.length * i) / samples);
-  points.sort((a, b) => a - b);
-  const line = points
-    .map((t) => t * z + "," + y(interpolate(keys, t + c.offset)))
+  const line = previewPoints({ [k]: keys }, c.offset, c.length, z)
+    .map((point) => point.x + "," + y(point.values[k]))
     .join(" ");
   return (
     overlay +
@@ -3161,8 +3133,8 @@ function installLaneEditing() {
       );
       showSnapLine(guide);
       element.style.left = num("labels") + next.start * z + "px";
-      element.style.width = Math.max(2, next.length * z - 2) + "px";
-      element.style.background = paint(next);
+      element.style.width = Math.max(2, next.length * z) + "px";
+      element.style.background = paint(next, z);
       edit.clip = next;
       tell(
         next.start.toFixed(2) +
@@ -3205,6 +3177,10 @@ function installLaneEditing() {
       );
       edit.clip = setGraphKey(clip, param, key, time, value);
       element.innerHTML = graph(edit.clip, param, z);
+      const header = roll.querySelector(
+        `.trackLane[data-tr="${edit.track}"] button[data-clip="${j}"]`,
+      );
+      if (header) header.style.background = paint(edit.clip, z);
       const pt = key == null ? null : edit.clip.keys[param][key];
       tell(
         param +
