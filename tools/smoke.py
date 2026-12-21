@@ -172,11 +172,21 @@ def run(protocol, port, multicast=False):
             edit("redo")
             assert tracks() == []
             edit("undo")
+            edit("timeline", name="Intro")
+            edit("timecode", index=1, frame=30, status=400)
+            edit("embed", index=0, child=1, start=8, length=10)
+            assert tracks()[-1]["target"] == "@Intro"
+            edit("mainClock", index=1, status=400)
+            edit("undo")
+            edit("undo")
+            edit("timecode", index=0, frame=30)
+            assert request("state")["positions"][0] == 1
+            edit("timecode", index=0, frame=0)
             stroke = dict(start=1, length=2, offset=0, keys={
                 "red": [dict(time=0, value=0, curve="Linear"), dict(time=3, value=100, curve="Linear")]})
             edit("brush", index=0, track=0, clip=stroke, spread=0, reverse=False)
             clips = request("state")["show"]["timelines"][0]["tracks"][0]["clips"]
-            assert len(clips) == 3 and set(clips[1]["keys"]) == {"red", "intensity"}
+            assert len(clips) == 1 and set(clips[0]["keys"]) == {"red", "intensity"}
             edit("undo")
             edit("brush", index=0, track=0, clip=stroke, spread=1, reverse=True)
             stagger = request("state")["show"]["timelines"][0]["tracks"]

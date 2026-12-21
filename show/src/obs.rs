@@ -351,18 +351,38 @@ fn target(app: &Shared) -> Option<Target> {
     let d = app.desk.lock().unwrap();
     let name = d.obs.timeline.as_ref()?;
     let t = d.show.timelines.iter().find(|t| &t.name == name)?;
-    Some(timeline_target(t, d.obs.session, d.obs.sequence))
+    Some(scene_target(
+        d.show.scene_at(t, t.position),
+        t.position,
+        t.playing,
+        d.obs.session,
+        d.obs.sequence,
+    ))
 }
+#[cfg(test)]
 fn timeline_target(
     t: &pilotav_lighting::automation::Timeline,
     session: u64,
     sequence: u64,
 ) -> Target {
-    let track = t.obs_track.as_ref().expect("linked track");
-    let active = track.active(t.position);
-    let origin = active.map_or(track.start, |c| c.start);
-    let waiting = !track.clips.is_empty() && active.is_none();
-    let elapsed = t.position - origin;
+    let scene = t
+        .obs_track
+        .as_ref()
+        .and_then(|tr| tr.active(t.position))
+        .map(|c| (c, c.start));
+    scene_target(scene, t.position, t.playing, session, sequence)
+}
+fn scene_target(
+    resolved: Option<(&pilotav_lighting::automation::SceneClip, f64)>,
+    position: f64,
+    playing: bool,
+    session: u64,
+    sequence: u64,
+) -> Target {
+    let active = resolved.map(|(clip, _)| clip);
+    let origin = resolved.map_or(0., |(_, start)| start);
+    let waiting = active.is_none();
+    let elapsed = position - origin;
     let mut controls = Vec::new();
     if let Some(clip) = active {
         for source in &clip.sources {
@@ -391,34 +411,11 @@ fn timeline_target(
         } else {
             (elapsed.max(0.) * 1000.).round() as i64
         },
-        playing: !waiting && t.playing && elapsed >= 0.,
+        playing: !waiting && playing && elapsed >= 0.,
     }
 }
-// A decoder can report a stale cursor for several frames after a seek or
-// resume. Never feed that transient error back into another immediate seek.
-#[derive(Default)]
-struct Chase {
-    misses: u8,
-    settle_until: Option<Instant>,
-}
-impl Chase {
-    fn correction(&mut self, status: &Value, t: &Target, now: Instant) -> bool {
-        let end = status["mediaDuration"].as_i64().unwrap_or_default();
-        let drift = status["mediaCursor"]
-            .as_i64()
-            .is_some_and(|ms| ms.abs_diff(t.ms.min(end - 1)) > if t.playing { 220 } else { 80 });
-        if !drift || end <= 0 || self.settle_until.is_some_and(|until| now < until) {
-            self.misses = 0;
-            return false;
-        }
-        self.misses = self.misses.saturating_add(1);
-        self.misses >= 3
-    }
-    fn settle(&mut self, now: Instant) {
-        self.misses = 0;
-        self.settle_until = Some(now + Duration::from_millis(1500));
-    }
-}
+// Let OBS decode continuously between explicit transport changes. Its
+// reported cursor can lag the presented frame by a decoder-dependent delay.
 fn commands(status: &Value, t: &Target, force: bool) -> Vec<(&'static str, Value)> {
     let duration = status["mediaDuration"].as_i64().unwrap_or(0);
     if duration <= 0 {
@@ -448,13 +445,7 @@ fn commands(status: &Value, t: &Target, force: bool) -> Vec<(&'static str, Value
     if !play && !paused {
         out.push(action("PAUSE"))
     }
-    // An explicit seek (including a clip boundary) always wins. A simple
-    // pause/resume only needs a cursor command when substantially misaligned.
-    let transition = play != playing
-        && status["mediaCursor"]
-            .as_i64()
-            .is_some_and(|ms| ms.abs_diff(seek) > 150);
-    if force || restart || transition || (playing && t.ms >= duration) {
+    if force || restart || (playing && t.ms >= duration) {
         out.push(("SetMediaInputCursor", json!({"mediaCursor":seek})));
     }
     if play && paused {
@@ -466,9 +457,11 @@ struct Follow {
     client: Client,
     scene: String,
     inputs: Vec<String>,
-    chase: HashMap<String, Chase>,
     audio: HashMap<(String, String), i64>,
     media_poll: Option<(Instant, bool, f64)>,
+    // The last transport intent acknowledged per input. Slow decoders can
+    // report PAUSED or ENDED for multiple polls after accepting PLAY.
+    intent: HashMap<String, bool>,
 }
 impl Follow {
     fn update(
@@ -551,7 +544,7 @@ impl Follow {
                 inputs.push(item.source)
             }
         }
-        // Audio ramps run more frequently than transport drift checks.
+        // Audio ramps run more frequently than media status checks.
         // Reuse media status while the scene, inputs and transport are stable.
         if !force
             && !t.waiting
@@ -569,7 +562,11 @@ impl Follow {
                 duration,
             ));
         }
-        self.chase.retain(|name, _| inputs.contains(name));
+
+        self.intent.retain(|name, _| inputs.contains(name));
+        if force || scene != self.scene {
+            self.intent.clear();
+        }
         let mut count = 0;
         let mut end = 0;
         for name in &inputs {
@@ -583,22 +580,36 @@ impl Follow {
             }
             count += 1;
             end = end.max(duration);
-            let force = force || scene != self.scene || !self.inputs.contains(name);
-            let chase = self.chase.entry(name.clone()).or_default();
-            let correction = !force && chase.correction(&status, t, Instant::now());
-            let edits = commands(&status, t, force || correction);
+            let play = t.playing && t.ms < duration;
+            if self.intent.get(name) == Some(&play) {
+                continue;
+            }
+            if !matches!(
+                status["mediaState"].as_str(),
+                Some(
+                    "OBS_MEDIA_STATE_PLAYING"
+                        | "OBS_MEDIA_STATE_PAUSED"
+                        | "OBS_MEDIA_STATE_ENDED"
+                        | "OBS_MEDIA_STATE_STOPPED"
+                )
+            ) {
+                continue;
+            }
+            let force = force || scene != self.scene || !self.intent.contains_key(name);
+            let edits = commands(&status, t, force);
             if !edits.is_empty() && c.program()? != scene {
                 return Ok(("Scene changing…".into(), 0.));
             }
-            if !edits.is_empty() {
-                chase.settle(Instant::now());
-            }
+
             for (kind, mut data) in edits {
                 if !current() {
                     break;
                 }
                 data["inputName"] = json!(name);
                 c.request(kind, data)?;
+            }
+            if current() {
+                self.intent.insert(name.clone(), play);
             }
         }
         let label = format!(
@@ -626,7 +637,7 @@ pub fn start(app: Shared) {
         let mut link = None;
         let mut last: Option<Target> = None;
         let mut due = Instant::now();
-        let mut next_seek = due;
+        let mut pending = None;
         loop {
             thread::sleep(Duration::from_millis(20));
             let Some(t) = target(&app) else {
@@ -645,20 +656,27 @@ pub fn start(app: Shared) {
                 });
             let transport = last.as_ref().is_some_and(|p| p.playing != t.playing);
             let now = Instant::now();
-            // During a drag, sample the newest position at most ten times a
-            // second. Leave last unchanged so the final seek cannot be lost.
-            if !fresh && !transport && force && now < next_seek {
-                continue;
+            // Wait for a short quiet gap after an explicit seek. This avoids
+            // repeatedly flushing the decoder while the operator scrubs.
+            if !fresh && last.as_ref().is_some_and(|p| p.sequence != t.sequence) {
+                let (sequence, deadline) =
+                    pending.get_or_insert((t.sequence, now + Duration::from_millis(110)));
+                if *sequence != t.sequence {
+                    *sequence = t.sequence;
+                    *deadline = now + Duration::from_millis(110);
+                }
+                if now < *deadline {
+                    continue;
+                }
             }
+            pending = None;
             if !fresh && now < due && ((!force && !transport) || link.is_none()) {
                 continue;
             }
             if fresh {
                 link = None
             }
-            if force {
-                next_seek = now + Duration::from_millis(100);
-            }
+
             last = Some(t.clone());
             let current = || {
                 target(&app).is_some_and(|p| {
@@ -678,9 +696,9 @@ pub fn start(app: Shared) {
                         client: configured_client()?,
                         scene: String::new(),
                         inputs: vec![],
-                        chase: HashMap::new(),
                         audio: HashMap::new(),
                         media_poll: None,
+                        intent: HashMap::new(),
                     });
                 }
                 link.as_mut()
@@ -779,15 +797,8 @@ mod tests {
             commands(&status, &position(1000, true), true)[0].1["mediaCursor"],
             1000
         );
-        let now = Instant::now();
-        let mut chase = Chase::default();
-        let late = position(1500, true);
-        assert!(!chase.correction(&status, &late, now));
-        assert!(!chase.correction(&status, &late, now));
-        assert!(chase.correction(&status, &late, now));
-        chase.settle(now);
-        for n in 1..7 {
-            assert!(!chase.correction(&status, &late, now + Duration::from_millis(n * 200)))
+        for _ in 0..30 {
+            assert!(commands(&status, &position(1700, true), false).is_empty());
         }
         let pause = commands(&status, &position(1000, false), false);
         assert_eq!(pause.len(), 1);
@@ -901,9 +912,9 @@ mod tests {
             client,
             scene: String::new(),
             inputs: vec![],
-            chase: HashMap::new(),
             audio: HashMap::new(),
             media_poll: None,
+            intent: HashMap::new(),
         };
         assert_eq!(
             follow

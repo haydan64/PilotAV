@@ -221,6 +221,7 @@ async fn state(State(a): State<Shared>, h: HeaderMap) -> Api {
             })
             .collect();
         data["trackParams"] = json!(params);
+        data["mainIndex"] = json!(show.main_index());
         data["show"] = json!(show);
     }
     if include_frame {
@@ -347,6 +348,19 @@ enum Action {
         mode: String,
         position: Option<f64>,
     },
+    Timecode {
+        index: usize,
+        frame: u64,
+    },
+    MainClock {
+        index: usize,
+    },
+    Embed {
+        index: usize,
+        child: usize,
+        start: f64,
+        length: f64,
+    },
     Raise {
         index: usize,
     },
@@ -464,13 +478,56 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 .look
                 .remove(id);
         }
+        Timecode { index, frame } => {
+            if Some(*index) != s.main_index() {
+                return Err("Only the main timeline accepts show timecode".into());
+            }
+            s.timelines[*index].position = *frame as f64 / 30.;
+        }
+        MainClock { index } => {
+            if *index >= s.timelines.len() {
+                return Err("Missing timeline".into());
+            }
+            for (i, t) in s.timelines.iter_mut().enumerate() {
+                t.master = i == *index
+            }
+        }
+        Embed {
+            index,
+            child,
+            start,
+            length,
+        } => {
+            let nested = s.timelines.get(*child).ok_or("Missing child")?;
+            let target = format!("@{}", nested.name);
+            let with_obs = nested.obs_track.is_some();
+            let t = s.timelines.get_mut(*index).ok_or("Missing parent")?;
+            if with_obs && t.obs_track.is_none() {
+                t.obs_track = Some(automation::ObsTrack {
+                    start: 0.,
+                    clips: vec![],
+                })
+            }
+            t.tracks.push(automation::Track {
+                target,
+                clips: vec![automation::Clip {
+                    start: *start,
+                    length: *length,
+                    ..Default::default()
+                }],
+            });
+        }
         Timeline { name } => s.timelines.push(automation::Timeline {
+            master: s.timelines.is_empty(),
             name: name.clone(),
             ..Default::default()
         }),
         Raise { index } => {
             if *index >= s.timelines.len() {
                 return Err("Unknown timeline".into());
+            }
+            if let Some(main) = s.main_index() {
+                s.timelines[main].master = true;
             }
             let t = s.timelines.remove(*index);
             s.timelines.insert(0, t);
@@ -488,7 +545,7 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
                 || clip.length <= 0.
                 || clip.start < 0.
                 || clip.offset != 0.
-                || clip.keys.is_empty()
+                || (clip.keys.is_empty() && clip.effects.is_empty())
                 || !(0.0..=1000.).contains(spread)
             {
                 return Err("Choose a valid lighting brush range".into());
@@ -832,6 +889,8 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                     | Clip { .. }
                     | Timeline { .. }
                     | Markers { .. }
+                    | MainClock { .. }
+                    | Embed { .. }
                     | Raise { .. }
             ) {
                 let old = d.show.timelines.clone();
@@ -864,9 +923,9 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             None => d.obs.select(None),
             Some(i)
                 if matches!(r.action, Undo | Redo)
-                    || matches!(r.action,Transport{index,..}|ObsTrack{index,..} if index==i) =>
+                    || matches!(r.action,Transport{index,..}|Timecode{index,..}|ObsTrack{index,..} if index==i) =>
             {
-                if !controls_only && !matches!(r.action, Transport { .. }) {
+                if !controls_only && !matches!(r.action, Transport { .. } | Timecode { .. }) {
                     d.obs.duration = 0.;
                 }
                 if !controls_only

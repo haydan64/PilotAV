@@ -29,13 +29,113 @@ pub fn sample(keys: &[Key], t: f64) -> Option<f64> {
     Some(a.value + (b.value - a.value) * w)
 }
 #[derive(Clone, Serialize, Deserialize)]
+pub struct Effect {
+    pub preset: String,
+    pub param: String,
+    pub low: f64,
+    pub high: f64,
+    pub frequency: f64,
+    pub phase: f64,
+    #[serde(default)]
+    pub start: f64,
+    // None means this effect fills its host clip, including extensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<f64>,
+}
+impl Effect {
+    pub fn channels(&self) -> Vec<&str> {
+        match self.preset.as_str() {
+            "Rainbow" | "Color sweep" => vec!["red", "green", "blue"],
+            "Circle" => vec!["pan", "tilt"],
+            "Pan sweep" => vec!["pan"],
+            "Tilt sweep" => vec!["tilt"],
+            "Pulse" | "Strobe" | "Sine" | "Triangle" | "Sawtooth" | "Chase" | "Flicker" => {
+                vec![&self.param]
+            }
+            _ => vec![],
+        }
+    }
+    fn evaluate(&self, local: f64, out: &mut Values) {
+        let dt = local - self.start;
+        if self.length.is_some_and(|length| dt < 0. || dt >= length) {
+            return;
+        }
+        let cycle = dt * self.frequency + self.phase / 360.;
+        let u = cycle.rem_euclid(1.);
+        let wave = |x: f64| 0.5 - 0.5 * (std::f64::consts::TAU * x).cos();
+        for (i, p) in self.channels().into_iter().enumerate() {
+            let a = match self.preset.as_str() {
+                "Rainbow" => {
+                    (((u - i as f64 / 3.).rem_euclid(1.) * 6. - 3.).abs() - 1.).clamp(0., 1.)
+                }
+                "Color sweep" => [wave(u), 0., 1. - wave(u)][i],
+                "Circle" => wave(u + i as f64 / 4.),
+                "Chase" => f64::from(u < 0.25),
+                "Strobe" => f64::from(u < 0.5),
+                "Pulse" => wave(u).powi(3),
+                "Triangle" => 1. - (u * 2. - 1.).abs(),
+                "Sawtooth" => u,
+                "Flicker" => (((cycle.floor() + 1.) * 12.9898).sin() * 43758.5453).rem_euclid(1.),
+                _ => wave(u),
+            };
+            out.insert(p.to_owned(), self.low + (self.high - self.low) * a);
+        }
+    }
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Transition {
+    #[serde(default)]
+    pub enter: f64,
+    #[serde(default)]
+    pub exit: f64,
+    #[serde(default)]
+    pub cross: bool,
+    #[serde(default)]
+    pub smooth: bool,
+}
+impl Transition {
+    fn empty(&self) -> bool {
+        self.enter == 0. && self.exit == 0.
+    }
+    fn weight(&self, dt: f64, length: f64) -> f64 {
+        let mut w: f64 = 1.;
+        if self.enter > 0. {
+            w = w.min(dt / self.enter)
+        }
+        if self.exit > 0. {
+            w = w.min((length - dt) / self.exit)
+        }
+        if self.smooth {
+            w * w * (3. - 2. * w)
+        } else {
+            w
+        }
+    }
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Clip {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
+    #[serde(default, skip_serializing_if = "Transition::empty")]
+    pub transition: Transition,
     pub start: f64,
     pub length: f64,
     pub offset: f64,
     pub keys: Map<String, Vec<Key>>,
 }
 impl Clip {
+    fn values(&self, local: f64) -> Values {
+        let mut values = self
+            .keys
+            .iter()
+            .filter_map(|(p, keys)| sample(keys, local).map(|v| (p.clone(), v)))
+            .collect();
+        for effect in &self.effects {
+            effect.evaluate(local, &mut values)
+        }
+        values
+    }
     pub fn end(&self) -> f64 {
         self.start + self.length
     }
@@ -45,6 +145,20 @@ impl Clip {
             length: end - start,
             offset: self.offset + start - self.start,
             keys: self.keys.clone(),
+            effects: self.effects.clone(),
+            transition: Transition {
+                enter: if start == self.start {
+                    self.transition.enter
+                } else {
+                    0.
+                },
+                exit: if end == self.end() {
+                    self.transition.exit
+                } else {
+                    0.
+                },
+                ..self.transition.clone()
+            },
         }
     }
 }
@@ -54,53 +168,83 @@ pub struct Track {
     pub clips: Vec<Clip>,
 }
 impl Track {
-    /// A brush replaces only its own parameters. Split at clip edges so the
-    /// original curves keep their source times even for trimmed clips.
+    /// Paint in source time. Fold intersecting clips into a single host;
+    /// preserve keys outside the stroke and leave merely touching clips alone.
     pub fn paint(&mut self, brush: Clip) {
-        let mut cursor = brush.start;
-        let mut out = Vec::new();
-        for old in self.clips.drain(..) {
-            if old.end() <= brush.start || old.start >= brush.end() {
-                out.push(old);
-                continue;
-            }
-            let start = old.start.max(brush.start);
-            let end = old.end().min(brush.end());
-            if old.start < start {
-                out.push(old.slice(old.start, start))
-            }
-            if cursor < start {
-                out.push(brush.slice(cursor, start))
-            }
-            let mut piece = brush.slice(start, end);
-            let source = old.slice(start, end);
-            let offset = piece.offset.max(source.offset);
-            for keys in piece.keys.values_mut() {
-                for key in keys {
-                    key.time += offset - piece.offset
+        let first = self.clips.partition_point(|c| c.end() <= brush.start);
+        let last = self.clips.partition_point(|c| c.start < brush.end());
+        if first >= last {
+            self.clips.insert(first, brush);
+            return;
+        }
+        let start = brush.start.min(self.clips[first].start);
+        let end = brush.end().max(self.clips[last - 1].end());
+        let offset = self.clips[first..last]
+            .iter()
+            .map(|c| c.offset - (c.start - start))
+            .fold(0., f64::max);
+        let mut merged = Clip {
+            start,
+            length: end - start,
+            offset,
+            ..Default::default()
+        };
+        merged.transition = self.clips[first].transition.clone();
+        merged.transition.exit = self.clips[last - 1].transition.exit;
+        for c in self.clips.drain(first..last) {
+            let shift = offset + (c.start - start) - c.offset;
+            for (p, keys) in c.keys {
+                let dst = merged.keys.entry(p).or_default();
+                if last - first > 1 {
+                    dst.retain(|k| k.time < offset + c.start - start);
+                }
+                if last - first > 1
+                    && !keys.iter().any(|k| k.time == c.offset)
+                    && let Some(value) = sample(&keys, c.offset)
+                {
+                    dst.push(Key {
+                        time: offset + (c.start - start),
+                        value,
+                        curve: Curve::Linear,
+                    });
+                }
+                for mut k in keys {
+                    if last - first > 1 && (k.time < c.offset || k.time > c.offset + c.length) {
+                        continue;
+                    }
+                    k.time = (k.time + shift).max(0.);
+                    dst.push(k);
                 }
             }
-            piece.offset = offset;
-            for (name, mut keys) in source.keys {
-                if piece.keys.contains_key(&name) {
-                    continue;
+            for mut e in c.effects {
+                if e.length.is_none() && (start != c.start || end > c.start + c.length) {
+                    e.length = Some(c.length);
+                    e.phase += c.offset * e.frequency * 360.;
+                    e.start = c.offset;
                 }
-                for key in &mut keys {
-                    key.time += offset - source.offset
-                }
-                piece.keys.insert(name, keys);
-            }
-            out.push(piece);
-            cursor = end;
-            if old.end() > end {
-                out.push(old.slice(end, old.end()))
+                e.start += shift;
+                merged.effects.push(e);
             }
         }
-        if cursor < brush.end() {
-            out.push(brush.slice(cursor, brush.end()))
+        let from = offset + (brush.start - start);
+        for (p, keys) in brush.keys {
+            let dst = merged.keys.entry(p).or_default();
+            for mut key in keys {
+                key.time += from;
+                dst.retain(|old| (old.time - key.time).abs() > 1e-9);
+                dst.push(key);
+            }
+            dst.sort_by(|a, b| a.time.total_cmp(&b.time));
         }
-        out.sort_by(|a, b| a.start.total_cmp(&b.start));
-        self.clips = out;
+        for mut e in brush.effects {
+            e.start = from;
+            e.phase += brush.offset * e.frequency * 360.;
+            if start != brush.start || end != brush.start + brush.length {
+                e.length = Some(brush.length);
+            }
+            merged.effects.push(e);
+        }
+        self.clips.insert(first, merged);
     }
     pub fn overwrite(&mut self, c: Clip) {
         let mut out = vec![];
@@ -191,6 +335,8 @@ impl ObsTrack {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Timeline {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub master: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub obs_track: Option<ObsTrack>,
     pub name: String,
@@ -311,6 +457,9 @@ impl Show {
         {
             return Err("Negative timing".into());
         }
+        if self.timelines.iter().filter(|t| t.master).count() > 1 {
+            return Err("Only one main timeline can provide timecode".into());
+        }
         let mut names = BTreeSet::new();
         for t in &self.timelines {
             if t.name.trim().is_empty()
@@ -347,6 +496,11 @@ impl Show {
                 }
             }
             for track in &t.tracks {
+                if self.timelines.iter().any(|child| {
+                    child.master && track.target.strip_prefix('@') == Some(&child.name)
+                }) {
+                    return Err("The main timeline cannot be embedded".into());
+                }
                 let nested = track.target.starts_with('@');
                 let ids = if nested {
                     vec![]
@@ -359,7 +513,24 @@ impl Show {
                         return Err("Invalid clip bounds or overlap".into());
                     }
                     end = c.end();
-                    if nested != c.keys.is_empty() {
+                    if c.transition.enter < 0. || c.transition.exit < 0. {
+                        return Err("Negative transition time".into());
+                    }
+                    for e in &c.effects {
+                        let channels = e.channels();
+                        if channels.is_empty()
+                            || !(0.01..=10.).contains(&e.frequency)
+                            || !(0.0..=100.).contains(&e.low)
+                            || !(e.low..=100.).contains(&e.high)
+                            || e.length.is_some_and(|d| d <= 0.)
+                            || channels
+                                .iter()
+                                .any(|p| !ids.iter().any(|id| self.base[id].contains_key(*p)))
+                        {
+                            return Err("Check effect parameters and fixture support".into());
+                        }
+                    }
+                    if nested != (c.keys.is_empty() && c.effects.is_empty()) {
                         return Err("Nested clips use only timing. Lighting clips need keys".into());
                     }
                     for (p, keys) in &c.keys {
@@ -415,7 +586,13 @@ impl Show {
         costs.insert(&t.name, Some((cost, height)));
         Ok((cost, height))
     }
-    fn visit(&self, t: &Timeline, time: f64, depth: usize, apply: &mut impl FnMut(u32, &str, f64)) {
+    fn visit(
+        &self,
+        t: &Timeline,
+        time: f64,
+        depth: usize,
+        apply: &mut impl FnMut(u32, &str, f64, f64),
+    ) {
         if depth >= 32 {
             return;
         }
@@ -431,11 +608,31 @@ impl Show {
                 }
                 continue;
             }
-            for id in self.patch.select(&tr.target, &[]).unwrap_or_default() {
-                for (p, keys) in &c.keys {
-                    if let Some(value) = sample(keys, local) {
-                        apply(id, p, value)
+            let mut values = c.values(local);
+            let weight = c.transition.weight(time - c.start, c.length);
+            let mut tails = Values::new();
+            let mut exiting = Values::new();
+            if c.transition.cross && time < c.start + c.transition.enter && i > 0 {
+                let prev = &tr.clips[i - 1];
+                if (prev.end() - c.start).abs() < 1e-6 {
+                    for (p, from) in prev.values(prev.offset + prev.length - 1e-9) {
+                        if let Some(to) = values.remove(&p) {
+                            tails.insert(p, (to - from) * weight + from);
+                        } else {
+                            exiting.insert(p, from);
+                        }
                     }
+                }
+            }
+            for id in self.patch.select(&tr.target, &[]).unwrap_or_default() {
+                for (p, v) in &values {
+                    apply(id, p, *v, weight)
+                }
+                for (p, v) in &exiting {
+                    apply(id, p, *v, 1. - weight)
+                }
+                for (p, v) in &tails {
+                    apply(id, p, *v, 1.)
                 }
             }
         }
@@ -473,9 +670,9 @@ impl Show {
             }
         }
         for t in self.timelines.iter().rev().filter(|t| t.playing) {
-            self.visit(t, t.position, 0, &mut |id, p, value| {
+            self.visit(t, t.position, 0, &mut |id, p, value, weight| {
                 if let Some(x) = v.get_mut(&id).and_then(|f| f.get_mut(p)) {
-                    *x = value;
+                    *x += (value - *x) * weight;
                     owners
                         .entry(id)
                         .or_default()
@@ -484,6 +681,34 @@ impl Show {
             });
         }
         (v, owners)
+    }
+    pub fn main_index(&self) -> Option<usize> {
+        self.timelines.iter().position(|t| t.master).or_else(|| {
+            self.timelines.iter().position(|t| {
+                !self.timelines.iter().any(|p| {
+                    p.tracks
+                        .iter()
+                        .any(|tr| tr.target.strip_prefix('@') == Some(t.name.as_str()))
+                })
+            })
+        })
+    }
+    /// Resolve a nested scene in its parent's clock. Higher nested tracks
+    /// override the parent's OBS lane only while their clip is active.
+    pub fn scene_at<'a>(&'a self, t: &'a Timeline, position: f64) -> Option<(&'a SceneClip, f64)> {
+        for track in &t.tracks {
+            let Some(name) = track.target.strip_prefix('@') else {
+                continue;
+            };
+            let i = track.clips.partition_point(|c| c.end() <= position);
+            if let Some(c) = track.clips.get(i).filter(|c| c.start <= position)
+                && let Some(child) = self.timelines.iter().find(|t| t.name == name)
+                && let Some((scene, start)) = self.scene_at(child, position - c.start + c.offset)
+            {
+                return Some((scene, c.start - c.offset + start));
+            }
+        }
+        t.obs_track.as_ref()?.active(position).map(|c| (c, c.start))
     }
     pub fn advancing(&self) -> bool {
         self.timelines.iter().any(|t| t.playing)
@@ -502,7 +727,9 @@ impl Show {
         }
         for t in &mut self.timelines {
             let end = media
-                .filter(|(name, _)| *name == t.name)
+                .filter(|(name, _)| {
+                    *name == t.name && t.obs_track.as_ref().is_some_and(|o| !o.clips.is_empty())
+                })
                 .map_or(0., |(_, end)| {
                     let last = t.obs_track.as_ref().and_then(|track| track.clips.last());
                     if last.is_some_and(|clip| t.position < clip.start || end == 0.) {
@@ -660,7 +887,7 @@ impl Show {
     pub fn apply_manual(&mut self, changes: Look) -> Result<()> {
         let mut controlled = BTreeSet::new();
         for t in self.timelines.iter().filter(|t| t.playing) {
-            self.visit(t, t.position, 0, &mut |id, p, _| {
+            self.visit(t, t.position, 0, &mut |id, p, _, _| {
                 controlled.insert((id, p.to_string()));
             });
         }

@@ -57,6 +57,7 @@ fn clip(start: f64, length: f64, value: f64) -> Clip {
             ],
         )]
         .into(),
+        ..Default::default()
     }
 }
 #[test]
@@ -301,7 +302,11 @@ fn obs_track_extends_empty_timeline_by_start_and_duration() {
         name: "Video".into(),
         obs_track: Some(ObsTrack {
             start: 2.5,
-            clips: vec![],
+            clips: vec![SceneClip {
+                start: 2.5,
+                scene: "Video".into(),
+                sources: vec![],
+            }],
         }),
         playing: true,
         ..Default::default()
@@ -334,6 +339,7 @@ fn brush_keeps_trimmed_source_time_and_other_parameters() {
             ],
         )]
         .into(),
+        ..Default::default()
     };
     let mut tr = Track {
         target: "21".into(),
@@ -352,8 +358,9 @@ fn brush_keeps_trimmed_source_time_and_other_parameters() {
             }],
         )]
         .into(),
+        ..Default::default()
     });
-    assert_eq!(tr.clips.len(), 3);
+    assert_eq!(tr.clips.len(), 1);
     for clip in &tr.clips {
         assert_eq!(
             sample(&clip.keys["red"], clip.offset),
@@ -361,7 +368,7 @@ fn brush_keeps_trimmed_source_time_and_other_parameters() {
         );
     }
     assert_eq!(
-        sample(&tr.clips[1].keys["intensity"], tr.clips[1].offset),
+        sample(&tr.clips[0].keys["intensity"], tr.clips[0].offset + 1.),
         Some(70.)
     );
 }
@@ -396,4 +403,117 @@ fn early_video_end_does_not_skip_later_scene() {
     s.tick_with_media(7., Some(("Program", 5.)));
     assert_eq!(s.timelines[0].position, 21.);
     assert!(!s.timelines[0].playing);
+}
+
+#[test]
+fn brush_merges_touched_clips_and_keeps_earlier_keys() {
+    let mut tr = Track {
+        target: "21".into(),
+        clips: vec![clip(1., 4., 25.), clip(5., 4., 75.), clip(10., 1., 50.)],
+    };
+    let mut stroke = clip(3., 4., 40.);
+    stroke.keys.get_mut("intensity").unwrap()[1].time = 4.;
+    tr.paint(stroke);
+    assert_eq!(tr.clips.len(), 2);
+    let host = &tr.clips[0];
+    assert_eq!((host.start, host.end()), (1., 9.));
+    assert_eq!(
+        host.keys["intensity"]
+            .iter()
+            .map(|k| k.time)
+            .collect::<Vec<_>>(),
+        [0., 2., 4., 6.]
+    );
+}
+#[test]
+fn formula_and_transitions_follow_the_underlying_look() {
+    let mut s = rig();
+    s.command("21 At 20", &[], "A").unwrap();
+    let mut a = clip(0., 4., 100.);
+    a.keys.get_mut("intensity").unwrap().truncate(1);
+    a.transition.enter = 2.;
+    let mut b = clip(4., 4., 0.);
+    b.transition = Transition {
+        cross: true,
+        enter: 2.,
+        exit: 2.,
+        smooth: false,
+    };
+    let fx = Clip {
+        start: 8.,
+        length: 1000.,
+        effects: vec![Effect {
+            preset: "Sine".into(),
+            param: "intensity".into(),
+            low: 10.,
+            high: 90.,
+            frequency: 1.,
+            phase: 0.,
+            start: 0.,
+            length: None,
+        }],
+        ..Default::default()
+    };
+    s.timelines.push(Timeline {
+        name: "Main".into(),
+        playing: true,
+        tracks: vec![Track {
+            target: "21".into(),
+            clips: vec![a, b, fx],
+        }],
+        ..Default::default()
+    });
+    s.validate().unwrap();
+    for (at, want) in [
+        (0., 20.),
+        (1., 60.),
+        (4., 100.),
+        (5., 50.),
+        (7., 10.),
+        (8., 10.),
+        (98.5, 90.),
+    ] {
+        s.timelines[0].position = at;
+        assert!((s.evaluate().0[&21]["intensity"] - want).abs() < 1e-6);
+    }
+}
+#[test]
+fn nested_scene_uses_parent_position_and_clip_offset() {
+    let mut s = rig();
+    let nested = Clip {
+        start: 10.,
+        length: 20.,
+        offset: 1.,
+        ..Default::default()
+    };
+    s.timelines = vec![
+        Timeline {
+            name: "Main".into(),
+            master: true,
+            tracks: vec![Track {
+                target: "@Intro".into(),
+                clips: vec![nested],
+            }],
+            ..Default::default()
+        },
+        Timeline {
+            name: "Intro".into(),
+            position: 17.,
+            obs_track: Some(ObsTrack {
+                start: 0.,
+                clips: vec![SceneClip {
+                    scene: "Logo".into(),
+                    start: 4.,
+                    sources: vec![],
+                }],
+            }),
+            ..Default::default()
+        },
+    ];
+    s.validate().unwrap();
+    assert!(s.scene_at(&s.timelines[0], 12.).is_none());
+    let (scene, origin) = s.scene_at(&s.timelines[0], 15.).unwrap();
+    assert_eq!((&*scene.scene, origin), ("Logo", 13.));
+    assert!(s.scene_at(&s.timelines[0], 30.).is_none());
+    assert_eq!(s.timelines[1].position, 17.);
 }
