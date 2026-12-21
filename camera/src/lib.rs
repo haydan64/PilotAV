@@ -11,6 +11,14 @@ use windows::{
     core::*,
 };
 mod filter;
+pub mod sound;
+pub const PACKET: usize = 960 * 4; // 20 ms stereo 48 kHz signed PCM16
+const RING: u64 = 8;
+const MIC: Format = Format {
+    w: 0,
+    h: 0,
+    fps: 50,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 #[repr(C)]
@@ -21,11 +29,16 @@ struct Format {
 }
 impl Format {
     fn valid(self) -> bool {
-        matches!((self.w, self.h), (854, 480) | (1280, 720) | (1920, 1080))
-            && matches!(self.fps, 24 | 25 | 30 | 50 | 60)
+        self == MIC
+            || matches!((self.w, self.h), (854, 480) | (1280, 720) | (1920, 1080))
+                && matches!(self.fps, 24 | 25 | 30 | 50 | 60)
     }
     fn size(self) -> usize {
-        (self.w * self.h * 4) as usize
+        if self == MIC {
+            PACKET
+        } else {
+            (self.w * self.h * 4) as usize
+        }
     }
 }
 const HEADER: usize = 24;
@@ -112,6 +125,31 @@ impl Mapping {
             Err(E_INVALIDARG.into())
         }
     }
+    // Each consumer has its own cursor. Leave one packet of jitter buffer,
+    // jump to the latest pair on overrun and never replay stale audio.
+    fn audio(&self, cursor: &mut u64, dst: &mut [u8]) {
+        let ok = self.access(|p| unsafe {
+            let stamp = p.add(16).cast::<u64>().read();
+            let end = p.add(HEADER).cast::<u64>().read();
+            if stamp == 0 || GetTickCount64().abs_diff(stamp) > 150 || end < 2 {
+                *cursor = 0;
+                return false;
+            }
+            if end == *cursor {
+                return false;
+            }
+            if *cursor == 0 || end.wrapping_sub(*cursor) > 4 {
+                *cursor = end - 2;
+            }
+            let offset = HEADER + 8 + (*cursor % RING) as usize * PACKET;
+            ptr::copy_nonoverlapping(p.add(offset), dst.as_mut_ptr(), PACKET);
+            *cursor = cursor.wrapping_add(1);
+            true
+        });
+        if !matches!(ok, Ok(true)) {
+            dst.fill(0)
+        }
+    }
     fn read(&self, fmt: Format, dst: &mut [u8]) {
         // Never calculate copy sizes from shared memory. Stalled producers go black.
         let ok = self.access(|p| unsafe {
@@ -131,11 +169,14 @@ impl Mapping {
     }
 }
 fn keys(id: GUID) -> [String; 2] {
+    let category = if id.data1 == 0x57bdb23a {
+        "33D9A762-90C8-11D0-BD43-00A0C911CE86"
+    } else {
+        "860BB310-5D01-11D0-BD3B-00A0C911CE86"
+    };
     [
         format!(r"Software\Classes\CLSID\{{{id:?}}}"),
-        format!(
-            r"Software\Classes\CLSID\{{860BB310-5D01-11D0-BD3B-00A0C911CE86}}\Instance\{{{id:?}}}"
-        ),
+        format!(r"Software\Classes\CLSID\{{{category}}}\Instance\{{{id:?}}}"),
     ]
 }
 fn set(key: &str, name: &str, value: &str) -> Result<()> {
@@ -166,7 +207,15 @@ impl Publisher {
         self.id
     }
     pub fn start(dll: &Path, name: &str, w: u32, h: u32, fps: u32) -> Result<Self> {
-        let fmt = Format { w, h, fps };
+        if w == 0 {
+            return Err(E_INVALIDARG.into());
+        }
+        Self::open(dll, name, Format { w, h, fps })
+    }
+    pub fn microphone(dll: &Path, name: &str) -> Result<Self> {
+        Self::open(dll, name, MIC)
+    }
+    fn open(dll: &Path, name: &str, fmt: Format) -> Result<Self> {
         if !fmt.valid() || name.trim().is_empty() || name.chars().any(char::is_control) {
             return Err(E_INVALIDARG.into());
         }
@@ -176,11 +225,14 @@ impl Publisher {
         let path = path.to_str().ok_or(E_INVALIDARG)?;
         let path = path.strip_prefix(r"\\?\").unwrap_or(path);
         let digest = Sha256::digest(name.trim().to_ascii_lowercase().as_bytes());
-        let id = GUID::from_u128(
+        let mut id = GUID::from_u128(
             0x57bdb239_f845_4e93_8000_000000000000
                 | (u64::from_le_bytes(digest[..8].try_into().unwrap()) & 0x3fff_ffff_ffff_ffff)
                     as u128,
         );
+        if fmt == MIC {
+            id.data1 = 0x57bdb23a;
+        }
         let map = Mapping::open(id, true)?;
         let owner = unsafe {
             CreateMutexW(
@@ -206,6 +258,9 @@ impl Publisher {
         };
         this.map.access(|p| unsafe {
             p.cast::<Format>().write(fmt);
+            if fmt == MIC {
+                p.add(HEADER).cast::<u64>().write(0)
+            }
             p.add(16).cast::<u64>().write(0)
         })?;
         let [class, device] = keys(id);
@@ -213,12 +268,30 @@ impl Publisher {
         set(&server, "", path)?;
         set(&server, "ThreadingModel", "Both")?;
         set(&device, "CLSID", &format!("{{{id:?}}}"))?;
-        set(&device, "FriendlyName", &format!("PilotAV {}", name.trim()))?;
+        let suffix = if fmt == MIC { " Mic" } else { "" };
+        set(
+            &device,
+            "FriendlyName",
+            &format!("PilotAV {}{suffix}", name.trim()),
+        )?;
         Ok(this)
     }
     pub fn send(&mut self, rgba: &[u8]) -> Result<()> {
         if self.fmt.size() != rgba.len() {
             return Err(E_INVALIDARG.into());
+        }
+        if self.fmt == MIC {
+            return self.map.access(|p| unsafe {
+                let seq = p.add(HEADER).cast::<u64>();
+                let n = seq.read();
+                ptr::copy_nonoverlapping(
+                    rgba.as_ptr(),
+                    p.add(HEADER + 8 + (n % RING) as usize * PACKET),
+                    PACKET,
+                );
+                seq.write(n.wrapping_add(1));
+                p.add(16).cast::<u64>().write(GetTickCount64());
+            });
         }
         let stride = self.fmt.w as usize * 4;
         self.map.access(|p| unsafe {

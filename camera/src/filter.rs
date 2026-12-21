@@ -20,7 +20,8 @@ use windows::Win32::{
         KernelStreaming::{IKsPropertySet, IKsPropertySet_Impl},
         MediaFoundation::{
             AM_MEDIA_TYPE, AMPROPSETID_Pin, CLSID_MemoryAllocator, FORMAT_VideoInfo,
-            MEDIASUBTYPE_RGB32, MEDIATYPE_Video, PIN_CATEGORY_CAPTURE, VIDEOINFOHEADER,
+            FORMAT_WaveFormatEx, MEDIASUBTYPE_PCM, MEDIASUBTYPE_RGB32, MEDIATYPE_Audio,
+            MEDIATYPE_Video, PIN_CATEGORY_CAPTURE, VIDEOINFOHEADER,
         },
     },
     System::Com::*,
@@ -66,7 +67,7 @@ unsafe extern "system" fn DllGetClassObject(
     }
     unsafe {
         out.write(ptr::null_mut());
-        if (*id).data1 != 0x57bdb239 {
+        if !matches!((*id).data1, 0x57bdb239 | 0x57bdb23a) {
             return CLASS_E_CLASSNOTAVAILABLE;
         }
         let factory: IClassFactory = Factory(*id).into();
@@ -102,6 +103,18 @@ impl Format {
         10_000_000 / self.fps as i64
     }
     fn media(self) -> Result<AM_MEDIA_TYPE> {
+        if self == MIC {
+            return Ok(AM_MEDIA_TYPE {
+                majortype: MEDIATYPE_Audio,
+                subtype: MEDIASUBTYPE_PCM,
+                formattype: FORMAT_WaveFormatEx,
+                bFixedSizeSamples: true.into(),
+                lSampleSize: 4,
+                cbFormat: size_of::<sound::Wave>() as u32,
+                pbFormat: alloc(sound::pcm())?.cast(),
+                ..Default::default()
+            });
+        }
         let info = VIDEOINFOHEADER {
             AvgTimePerFrame: self.interval(),
             dwBitRate: self.size() as u32 * 8 * self.fps,
@@ -136,6 +149,21 @@ impl Format {
         let Some(m) = (unsafe { p.as_ref() }) else {
             return false;
         };
+        if self == MIC {
+            if m.majortype != MEDIATYPE_Audio
+                || m.subtype != MEDIASUBTYPE_PCM
+                || m.formattype != FORMAT_WaveFormatEx
+                || m.pbFormat.is_null()
+                || m.cbFormat < 16
+            {
+                return false;
+            }
+            let pcm = sound::pcm();
+            return unsafe {
+                std::slice::from_raw_parts(m.pbFormat, 16)
+                    == std::slice::from_raw_parts((&raw const pcm).cast(), 16)
+            };
+        }
         if m.majortype != MEDIATYPE_Video
             || m.subtype != MEDIASUBTYPE_RGB32
             || m.formattype != FORMAT_VideoInfo
@@ -383,6 +411,7 @@ impl Link {
     fn stream(self, id: GUID, fmt: Format, rx: mpsc::Receiver<()>) -> Result<()> {
         let map = Mapping::open(id, false)?;
         let anchor = Instant::now();
+        let mut cursor = 0;
         let mut n = 0u64;
         let time = |i: u64| i * 10_000_000 / fmt.fps as u64;
         loop {
@@ -406,7 +435,12 @@ impl Link {
                 if ptr.is_null() {
                     return Err(E_POINTER.into());
                 }
-                map.read(fmt, std::slice::from_raw_parts_mut(ptr, fmt.size()));
+                let data = std::slice::from_raw_parts_mut(ptr, fmt.size());
+                if fmt == MIC {
+                    map.audio(&mut cursor, data)
+                } else {
+                    map.read(fmt, data)
+                }
                 sample.SetActualDataLength(fmt.size() as i32)?;
                 sample.SetTime(Some(&(time(n) as i64)), Some(&(time(n + 1) as i64)))?;
                 sample.SetSyncPoint(true)?;
@@ -423,9 +457,14 @@ impl IPin_Impl for Source_Impl {
         if self.state().link.is_some() {
             return Err(VFW_E_ALREADY_CONNECTED.into());
         }
+        let (major, sub) = if self.fmt == MIC {
+            (MEDIATYPE_Audio, MEDIASUBTYPE_PCM)
+        } else {
+            (MEDIATYPE_Video, MEDIASUBTYPE_RGB32)
+        };
         if let Some(m) = unsafe { mt.as_ref() }
-            && ((m.majortype != GUID::zeroed() && m.majortype != MEDIATYPE_Video)
-                || (m.subtype != GUID::zeroed() && m.subtype != MEDIASUBTYPE_RGB32)
+            && ((m.majortype != GUID::zeroed() && m.majortype != major)
+                || (m.subtype != GUID::zeroed() && m.subtype != sub)
                 || (!m.pbFormat.is_null() && !self.fmt.accepts(mt)))
         {
             return Err(VFW_E_TYPE_NOT_ACCEPTED.into());
@@ -539,7 +578,14 @@ impl IAMStreamConfig_Impl for Source_Impl {
     }
     fn GetNumberOfCapabilities(&self, n: *mut i32, size: *mut i32) -> Result<()> {
         put(n, 1)?;
-        put(size, size_of::<VIDEO_STREAM_CONFIG_CAPS>() as i32)
+        put(
+            size,
+            if self.fmt == MIC {
+                size_of::<AUDIO_STREAM_CONFIG_CAPS>() as i32
+            } else {
+                size_of::<VIDEO_STREAM_CONFIG_CAPS>() as i32
+            },
+        )
     }
     fn GetStreamCaps(&self, i: i32, p: *mut *mut AM_MEDIA_TYPE, c: *mut u8) -> Result<()> {
         if i != 0 {
@@ -549,6 +595,24 @@ impl IAMStreamConfig_Impl for Source_Impl {
             return Err(E_POINTER.into());
         }
         let f = self.fmt;
+        if f == MIC {
+            put(
+                c.cast(),
+                AUDIO_STREAM_CONFIG_CAPS {
+                    guid: FORMAT_WaveFormatEx,
+                    MinimumChannels: 2,
+                    MaximumChannels: 2,
+                    ChannelsGranularity: 1,
+                    MinimumBitsPerSample: 16,
+                    MaximumBitsPerSample: 16,
+                    BitsPerSampleGranularity: 1,
+                    MinimumSampleFrequency: 48000,
+                    MaximumSampleFrequency: 48000,
+                    SampleFrequencyGranularity: 1,
+                },
+            )?;
+            return put(p, f.boxed()?);
+        }
         let size = SIZE {
             cx: f.w as i32,
             cy: f.h as i32,

@@ -133,6 +133,7 @@ mod test {
             .unwrap()
             .join("pilotav_camera.dll");
         let mut a = Publisher::start(&dll, "Test A", 854, 480, 24)?;
+        let mut mic = Publisher::microphone(&dll, "Test A")?;
         let mut b = Publisher::start(&dll, "Test B", 1280, 720, 60)?;
         let (ia, ib) = (
             format!("{:?}", a.id()).to_uppercase(),
@@ -148,11 +149,16 @@ mod test {
         check(&gb, 1280 * 720, [50, 40, 30, 255])?;
         // Keep the test pattern available to external capture clients on request.
         if std::env::args().any(|arg| arg == "--hold") {
-            for _ in 0..100 {
-                a.send(&red)?;
-                sleep(Duration::from_millis(100));
+            let samples = [0x11u8, 0x22, 0x33, 0x44].repeat(960);
+            for i in 0..500 {
+                if i % 5 == 0 {
+                    a.send(&red)?;
+                }
+                mic.send(&samples)?;
+                sleep(Duration::from_millis(20));
             }
         }
+        drop(mic);
         drop(a);
         check(&ga, 854 * 480, [0; 4])?;
         unsafe {
