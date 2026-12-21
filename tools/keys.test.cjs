@@ -168,3 +168,18 @@ assert.deepEqual(mixed.filter((p) => p.x === 48).map((p) => p.values), [
   { intensity: 0, red: 50 },
 ]);
 assert.equal(previewPoints({ intensity }, 342.25, 1, 10)[0].values.intensity, 0);
+
+const { parameterGroups } = require("../show/web/keys.js");
+assert.deepEqual(
+  parameterGroups(["intensity", "red", "green", "blue", "white", "pan", "tilt", "focus", "shutter", "zoom"]),
+  [
+    ["intensity", ["intensity"]],
+    ["Color", ["red", "green", "blue", "white"]],
+    ["Position", ["pan", "tilt"]],
+    ["Lens", ["zoom", "focus"]],
+    ["shutter", ["shutter"]],
+  ],
+);
+assert.deepEqual(parameterGroups(["white", "pan", "zoom"]), [
+  ["white", ["white"]], ["pan", ["pan"]], ["zoom", ["zoom"]],
+]);

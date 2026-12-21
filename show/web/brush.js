@@ -213,6 +213,7 @@ function installBrushes() {
     if (
       !roll.classList.contains("painting") ||
       !lane ||
+      lane.matches(".compact, [data-group]") ||
       e.target.closest("b") ||
       state.user !== "operator"
     )
@@ -409,7 +410,8 @@ function installBrushes() {
     if (await send(action)) {
       if (action.spread) expanded.clear();
       resetClip();
-      if (!action.spread && action.op === "brush") expanded.add(s.track);
+      if (!action.spread && action.op === "brush" && !expanded.has(s.track))
+        expanded.set(s.track, new Map());
       renderTimeline(true);
       info.textContent = "Stroke applied · Undo to revert";
     }

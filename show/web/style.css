@@ -1900,3 +1900,31 @@ nav button {
 .waveGuide.nearRight::before {
   transform: translateX(calc(-100% - 8px));
 }
+
+.lane.sub.compact {
+  height: 24px;
+}
+.lane.sub:is(.compact, [data-group]) {
+  cursor: pointer;
+  touch-action: auto;
+}
+.lane.sub[data-row] > b .paramLabel {
+  padding-left: 14px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.lane.sub.child > b .paramLabel {
+  padding-left: 28px;
+}
+.paramLabel em {
+  font-style: normal;
+  font-weight: 600;
+}
+.lane.sub > b .splitParams {
+  flex: none;
+  font-size: 11px;
+  color: var(--accent);
+}
+.lane.sub[data-group] svg {
+  stroke-width: 1.5;
+}

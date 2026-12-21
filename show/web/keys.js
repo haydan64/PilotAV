@@ -231,3 +231,21 @@ function previewPoints(keys, offset, length, zoom) {
 }
 if (typeof module !== "undefined")
   Object.assign(module.exports, { previewPoints });
+
+function parameterGroups(names) {
+  const groups = [
+    ["Color", ["red", "green", "blue", "white"]],
+    ["Position", ["pan", "tilt"]],
+    ["Lens", ["zoom", "focus"]],
+  ];
+  const remaining = new Set(names);
+  const rows = [];
+  for (const k of names) {
+    if (!remaining.has(k)) continue;
+    const [name, keys] = groups.find(([, list]) => list.includes(k)) ?? [k, [k]];
+    const members = keys.filter((key) => remaining.delete(key));
+    rows.push([members.length > 1 ? name : k, members]);
+  }
+  return rows;
+}
+if (typeof module !== "undefined") module.exports.parameterGroups = parameterGroups;

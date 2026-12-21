@@ -1197,7 +1197,7 @@ $("arm").onclick = async () => {
 $("safe").onclick = () => send({ op: "arm", enable: false });
 let selectedClip = null,
   clipboard = null,
-  expanded = new Set();
+  expanded = new Map();
 const index = () => num("timeline"),
   current = () => state.show.timelines[index()];
 const editTime = (op, data = {}) => send({ op, index: index(), ...data });
@@ -1649,22 +1649,7 @@ function renderTimeline(changed) {
           '<i data-edge="left" title="Drag start"></i><i data-edge="right" title="Drag end"></i></button>';
       });
       html += "</div>";
-      if (expanded.has(i))
-        for (const k of trackParameters(i)) {
-          html += lane(
-            '<button class="paramLabel" title="Select ' +
-              esc(k) +
-              ' for the brush">' +
-              esc(k) +
-              "</button>",
-            "sub",
-            'data-tr="' + i + '" data-param="' + esc(k) + '"',
-          );
-          tr.clips.forEach((c, j) => {
-            html += `<svg data-clip="${j}" width="${c.length * z}" style="left:${l + c.start * z}px">${graph(c, k, z)}</svg>`;
-          });
-          html += "</div>";
-        }
+      if (expanded.has(i)) html += parameterLanes(i, tr, lane, l, z);
     });
     box.innerHTML = html + '<div id="head"></div>';
     $("head").style.height = box.scrollHeight + "px";
@@ -2067,18 +2052,28 @@ $("roll").onclick = (e) => {
     ) / 10,
   );
   if (lane.classList.contains("ruler")) return;
-  if (lane.classList.contains("sub") && e.target.closest("b")) {
-    $("brushParam").value = lane.dataset.param;
-    $("track").value = i;
-    resetClip();
-    $("keys").replaceChildren();
-    addKey(lane.dataset.param);
+  if (lane.dataset.row && (e.target.closest("b") || !lane.dataset.param)) {
+    const rows = expanded.get(i);
+    const { row, mode } = lane.dataset;
+    const split = e.target.closest(".splitParams");
+    const next = split
+      ? mode === "split" ? "open" : "split"
+      : mode === "closed" ? "open" : "closed";
+    rows.set(row, next);
+    if (!lane.hasAttribute("data-group") && next === "open") {
+      $("brushParam").value = row;
+      $("track").value = i;
+      resetClip();
+      $("keys").replaceChildren();
+      addKey(row);
+    }
+    renderTimeline(true);
     return;
   }
   if (e.target.closest(".caret")) {
     $("track").value = i;
     resetClip();
-    if (!expanded.delete(i)) expanded.add(i);
+    if (!expanded.delete(i)) expanded.set(i, new Map());
   } else if (clip) {
     const j = +clip.dataset.clip;
     loadClip(current().tracks[i].clips[j], i, j);
@@ -2396,10 +2391,10 @@ function installTrackDialog() {
     ) {
       dialog.close();
       if (batch.targets.length) {
-        expanded = new Set(
-          [...expanded].map((i) =>
-            i >= firstTrack ? i + batch.targets.length : i,
-          ),
+        expanded = new Map(
+          [...expanded].map(([i, rows]) => [
+            i >= firstTrack ? i + batch.targets.length : i, rows,
+          ]),
         );
         $("track").value = firstTrack;
         resetClip();
@@ -2693,7 +2688,7 @@ function openTimelineMenu(target, x, y) {
     item(
       expanded.has(i) ? "Collapse parameters" : "Expand parameters",
       () => {
-        if (!expanded.delete(i)) expanded.add(i);
+        if (!expanded.delete(i)) expanded.set(i, new Map());
         renderTimeline(true);
       },
       !track.target.startsWith("@"),
@@ -2924,7 +2919,47 @@ function trackParameters(i) {
   const rank = (k) => (order.includes(k) ? order.indexOf(k) : order.length);
   return [...names].sort((a, b) => rank(a) - rank(b));
 }
-function graph(c, k, z) {
+const curveColors = {
+  red: "#ff7272", green: "#6ee794", blue: "#71aaff", white: "#ffffff",
+  pan: "#61d9ed", tilt: "#ffb163", zoom: "#c099ff", focus: "#6ee7cb",
+};
+function parameterLanes(i, tr, lane, l, z) {
+  const rows = expanded.get(i);
+  let html = "";
+  function draw(name, members, child = false) {
+    const group = members.length > 1;
+    const mode = rows.get(name) ?? (
+      child || (!group && tr.clips.some((c) =>
+        c.keys[name]?.length || c.effects?.some((f) =>
+          (f.length == null || (f.start < c.offset + c.length && f.start + f.length > c.offset)) &&
+          name in effectValues(f, f.start)
+        )
+      )) ? "open" : "closed"
+    );
+    const open = mode === "open";
+    const label = group
+      ? members.map((k) => `<em style="color:${curveColors[k]}">${name === "Color" ? k[0].toUpperCase() : k}</em>`).join(name === "Color" ? "" : " / ")
+      : esc(name);
+    const split = group && mode !== "closed"
+      ? `<button class="splitParams" title="Switch between shared and individual curves">${open ? "Split" : "Merge"}</button>` : "";
+    const title = group ? members.join(" / ") : name;
+    html += lane(
+      `<button class="paramLabel" aria-expanded="${mode !== "closed"}" title="${esc(title)}">${mode === "closed" ? "▸" : "▾"} ${label}</button>${split}`,
+      "sub" + (open ? "" : " compact") + (child ? " child" : ""),
+      `data-tr="${i}" data-row="${esc(name)}" data-mode="${mode}"` +
+        (group ? " data-group" : open ? ` data-param="${esc(name)}"` : ""),
+    );
+    if (open) tr.clips.forEach((c, j) => {
+      const curves = members.map((k) => graph(c, k, z, group ? curveColors[k] : null)).join("");
+      html += `<svg ${group ? "" : `data-clip="${j}"`} width="${c.length * z}" style="left:${l + c.start * z}px">${curves}</svg>`;
+    });
+    html += "</div>";
+    if (mode === "split") for (const k of members) draw(k, [k], true);
+  }
+  for (const [name, members] of parameterGroups(trackParameters(i))) draw(name, members);
+  return html;
+}
+function graph(c, k, z, sharedColor = null) {
   const keys = c.keys[k];
   let overlay = "";
   for (const f of c.effects || []) {
@@ -2945,7 +2980,7 @@ function graph(c, k, z) {
       );
     });
     overlay +=
-      '<polyline fill="none" stroke="#79e5d7" points="' + pts.join(" ") + '"/>';
+      `<polyline fill="none" stroke="${sharedColor || "#79e5d7"}" points="${pts.join(" ")}"/>`;
   }
   if (!Array.isArray(keys)) return overlay;
   const x = (a) => (a.time - c.offset) * z,
@@ -2953,6 +2988,8 @@ function graph(c, k, z) {
   const line = previewPoints({ [k]: keys }, c.offset, c.length, z)
     .map((point) => point.x + "," + y(point.values[k]))
     .join(" ");
+  if (sharedColor)
+    return overlay + `<polyline points="${line}" stroke="${sharedColor}" fill="none"><title>${esc(k)}</title></polyline>`;
   return (
     overlay +
     '<polyline points="' +
@@ -2980,8 +3017,8 @@ async function moveTrack(d, to) {
   ) {
     const order = current().tracks.map((_, i) => i);
     order.splice(to, 0, ...order.splice(d.row, 1));
-    expanded = new Set(
-      order.flatMap((old, i) => (expanded.has(old) ? [i] : [])),
+    expanded = new Map(
+      order.flatMap((old, i) => (expanded.has(old) ? [[i, expanded.get(old)]] : [])),
     );
     $("track").value = to;
     resetClip();
@@ -3196,6 +3233,7 @@ function installLaneEditing() {
     const lane = e.target.closest("[data-tr]");
     if (
       !lane ||
+      lane.matches(".compact, [data-group]") ||
       e.button !== 0 ||
       e.defaultPrevented ||
       e.target.closest("b") ||
