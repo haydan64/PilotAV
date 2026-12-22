@@ -61,7 +61,13 @@
         <button id="file">Untitled</button>
         <nav></nav>
         <span class="space"></span><button id="releasePreview" hidden></button
-        ><button id="releaseLocate" hidden></button><button id="rehearsal">Lock outputs</button><button id="releaseAll">Disarm all</button><b id="mode"></b
+        ><button id="releaseLocate" hidden></button>
+        <div id="outputControls" role="group" aria-label="Show outputs">
+          <button id="arm" disabled title="Start lighting transmission only. Playback and OBS are separate.">Enable lighting</button>
+          <button id="releaseAll" disabled title="Stop lighting, request Playback stops and release OBS control. The timeline keeps running.">Stop all outputs</button>
+          <button id="rehearsal" disabled>Stop &amp; lock</button>
+        </div>
+        <b id="mode"></b
         ><button
           id="window"
           title="Pop out this workspace into a separate window"
@@ -183,7 +189,7 @@
                 </form>
               </details>
               <small id="patchLocked" hidden
-                >Disarm to add or repatch fixtures.</small
+                >Stop lighting with Stop all outputs before patching.</small
               >
               <h2>Groups</h2>
               <form id="group">
@@ -365,7 +371,7 @@
                 <option value="cue">Go to cue</option>
                 <option value="timeline">Timeline transport</option>
                 <option value="status">Output status</option>
-                <option value="disarm">Disarm all</option>
+                <option value="disarm">Stop all outputs</option>
                 <option value="label">Text label</option>
                 <option value="box">Rectangle</option>
                 <option value="circle">Ellipse</option>
@@ -823,10 +829,14 @@
           <div class="scroll" id="lightingStats" hidden></div>
         </section>
         <section id="Output" hidden>
+          <div id="outputGuide">
+            <div><b>Enable lighting</b><p>Send the current lighting look. Playback and OBS have separate start controls.</p></div>
+            <div><b>Stop all outputs</b><p>Stop lighting, request playback stops and release OBS control. Timelines and OBS scenes can keep running.</p></div>
+            <div><b>Stop &amp; lock</b><p>Stop all outputs and block new starts until unlocked or the engine restarts. Unlocking starts nothing.</p></div>
+          </div>
           <div class="bar">
             <b id="net"></b><span id="packets"></span><span class="space"></span
-            ><button id="addressPriority">Address priorities</button><button id="lightingSettings">Universe settings</button><button id="arm">Enable output</button
-            ><button id="safe">Disarm all</button>
+            ><button id="addressPriority">Address priorities</button><button id="lightingSettings">Universe settings</button>
           </div>
           <div class="bar">
             <form id="route" class="row">

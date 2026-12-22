@@ -500,7 +500,7 @@ function createMagicSheets() {
         cue: o.sheet + " · GO " + o.number,
         timeline: o.mode + " · " + o.name,
         status: state.armed ? "DMX LIVE" : "DMX off",
-        disarm: "Disarm all",
+        disarm: "Stop all outputs",
       }[k] ||
       "";
     b.querySelector("span").textContent = label;

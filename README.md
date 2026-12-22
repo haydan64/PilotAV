@@ -44,7 +44,13 @@ Open Status in a second tab. Show Engine reports actual cycle intervals, includi
 
 ## Output safety and show compatibility
 
-**Lock outputs** disarms lighting, drops OBS control and requests Playback Engine stops. It blocks new starts until **Unlock outputs**. Unlocking starts nothing. The lock is session-only. Check remote outputs separately, especially during disconnects. OBS may continue an already running scene. **Disarm all** releases without setting the lock. Both safety controls remain available during an in-flight edit. Check the status for unconfirmed remote stops.
+The header groups three controls for PilotAV outputs.
+
+- **Enable lighting** starts lighting transmission only, after confirmation.
+- **Stop all outputs** stops lighting transmission, releases OBS control and requests stops from Playback engines. It leaves timeline transport alone. OBS scenes may keep running, and other lighting sources can take over.
+- **Stop & lock** does the same and blocks new output starts until **Unlock outputs** or an engine restart. Unlocking starts nothing.
+
+Both stop controls remain available during an in-flight edit. Check the status for unconfirmed remote stops, especially during disconnects.
 
 Under **Output > Universe settings**, leave the first field blank for show priority or enter a mapped output universe. Choose 0 through 200, blank to inherit on a universe, or off to disable it for both protocols. Save under a new name for older shows. Version 2 files require the updated engine. See [format](docs/show-format.md).
 

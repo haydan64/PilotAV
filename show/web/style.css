@@ -1977,3 +1977,29 @@ nav button {
 #fixtureMap td { white-space:normal; overflow-wrap:anywhere; }
 #fixtureReport { white-space:pre-wrap; overflow-wrap:anywhere; display:block; max-height:140px; overflow:auto; color:var(--amber); }
 #patch select, #fixtureDrop input { width:100%; min-width:0; }
+
+#outputControls {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#outputControls button { white-space: nowrap; }
+#releaseAll {
+  border-color: #965449;
+  color: #ffb2a5;
+}
+#releaseAll:hover:enabled { background: #662d28; color: white; }
+#outputGuide {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr));
+  gap: 1px;
+  background: var(--line);
+  border-bottom: 1px solid var(--line);
+}
+#outputGuide > div { background: #191d22; padding: 12px; }
+#outputGuide b { color: var(--accent); }
+#outputGuide p { margin: 5px 0 0; line-height: 1.4; color: #bec6cc; }
+@media (max-width: 1540px) {
+  header nav { order: 5; width: 100%; }
+  header nav button { flex: 1; padding: 0 6px; }
+}

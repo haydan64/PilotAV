@@ -350,10 +350,10 @@ async function send(action, sheet = val("sheet") || "Main") {
           (action.op === "sandbox" && action.enable === true))) return false;
     try {
       await api("action", { rev: state.rev, action });
-      tell("Release requested");
+      tell(action.op === "sandbox" ? "Output stop and lock requested" : "All output stops requested");
       return true;
     } catch (err) {
-      tell("Release unconfirmed. " + err.message, true);
+      tell("Output stop unconfirmed. " + err.message, true);
       return false;
     } finally {
       await sync(true);
@@ -405,7 +405,11 @@ async function send(action, sheet = val("sheet") || "Main") {
       state.rev = r.rev;
       seekOnly = true;
     }
-    tell(action.line || action.op + " · OK");
+    if (action.op === "arm")
+      tell(action.enable ? "Lighting enabled" : "Lighting off · Playback stops requested · OBS control released");
+    else if (action.op === "sandbox")
+      tell(action.enable ? "Output starts locked · Playback stops requested" : "Outputs unlocked · Nothing started");
+    else tell(action.line || action.op + " · OK");
     return true;
   } catch (e) {
     tell(e.message, true);
@@ -915,19 +919,27 @@ function draw(changed, frameChanged = true) {
   $("file").textContent = state.name + " ▾";
   $("file").disabled = user !== "operator";
   const obsActive = state.obs.timeline !== null;
-  $("mode").textContent = obsActive
-    ? armed
-      ? "● DMX + OBS"
-      : "● OBS LIVE"
-    : armed
-      ? "● LIVE"
-      : "DMX + OBS OFF";
-  $("rehearsal").textContent = state.sandbox ? "Unlock outputs" : "Lock outputs";
+  $("arm").disabled = state.sandbox || armed || !state.destination || user !== "operator";
+  $("arm").textContent = armed ? "Lighting on" : "Enable lighting";
+  $("arm").title = state.sandbox ? "Unlock outputs first"
+    : armed ? "Lighting transmission enabled"
+    : !state.destination ? "Configure a lighting destination first"
+    : "Start lighting transmission only. Playback and OBS are separate.";
+  $("rehearsal").textContent = state.sandbox ? "Unlock outputs" : "Stop & lock";
+  $("rehearsal").title = state.sandbox
+    ? "Allow output starts again without starting anything"
+    : "Stop all outputs and block new starts until unlocked or the engine restarts";
   $("rehearsal").disabled = $("releaseAll").disabled = user !== "operator";
-  if (state.sandbox) $("mode").textContent = "REHEARSAL LOCK";
+  const activeOutputs = [
+    armed && "Lighting",
+    obsActive && "OBS control",
+    state.playbackActive && "Playback ×" + state.playbackActive,
+  ].filter(Boolean);
+  $("mode").textContent = state.sandbox ? "Outputs locked"
+    : activeOutputs.length ? "Live · " + activeOutputs.join(" + ")
+    : state.pendingStops ? "Stopping" : "Outputs off";
   if (state.recovery) $("mode").textContent += " / RECOVERY - AUTOSAVE OFF";
   if (state.pendingStops) $("mode").textContent += " / STOP UNCONFIRMED " + state.pendingStops;
-  if (state.playbackActive) $("mode").textContent += " / Playback " + state.playbackActive;
   const endPreview = $("releasePreview");
   const captured = show.timelines.findIndex((t) => t.name === state.preview);
   endPreview.hidden = captured < 0 || lightingState(state.transport[captured], true) !== "Captured";
@@ -1154,7 +1166,6 @@ function draw(changed, frameChanged = true) {
     $("addressPriority").hidden = state.protocol !== "sACN";
     $("addressPriority").disabled = armed || user !== "operator";
     $("lightingSettings").disabled = armed || user !== "operator";
-    $("arm").disabled = state.sandbox || armed || !state.destination || user !== "operator";
     if (!frameChanged) return;
     const html = Object.entries(state.dmx)
       .map(
@@ -1381,7 +1392,7 @@ $("arm").onclick = async () => {
   const rev = state.rev;
   if (
     await ask(
-      "Send the current look to " +
+      "Send the current lighting look to " +
         state.destination +
         " via " +
         state.protocol +
@@ -1393,7 +1404,7 @@ $("arm").onclick = async () => {
     send({ op: "arm", enable: true, rev });
 };
 $("rehearsal").onclick = () => send({op:"sandbox", enable:!state.sandbox});
-$("releaseAll").onclick = $("safe").onclick = () => send({ op: "arm", enable: false });
+$("releaseAll").onclick = () => send({ op: "arm", enable: false });
 let multi = [], copiedSet = null;
 let selectedClip = null,
   clipboard = null,
