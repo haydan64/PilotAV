@@ -68,11 +68,7 @@
             <input id="lightOutput" type="checkbox" disabled>
             <span>Lighting<small id="lightDetail"></small></span>
           </label>
-          <label>
-            <input id="obsOutput" type="checkbox" disabled>
-            <span>OBS control<small id="obsDetail"></small></span>
-          </label>
-          <select id="obsOutputTimeline" aria-label="OBS timeline" hidden></select>
+          <div id="obsOutputs" hidden></div>
           <h2>Playback engines</h2>
           <div id="playbackOutputs"></div>
           <small id="outputNote" role="status"></small>
@@ -1040,6 +1036,7 @@
     <dialog id="sceneDialog">
       <form id="sceneForm">
         <h2 id="sceneTitle">Add OBS scene</h2>
+        <label hidden id="sceneDeviceLabel">Read scenes from<select id="sceneDevice"></select></label>
         <label>Program scene<select id="sceneChoice" required></select></label>
         <div class="row">
           <small id="sceneResult" role="status"></small

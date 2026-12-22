@@ -1184,6 +1184,13 @@ impl Show {
     }
     /// Extend a timeline to include media that lives outside the saved show.
     pub fn tick_with_media(&mut self, dt: f64, media: Option<(&str, f64)>) {
+        self.tick_with_outputs(dt, media.into_iter());
+    }
+    pub fn tick_with_outputs<'a>(
+        &mut self,
+        dt: f64,
+        media: impl Iterator<Item = (&'a str, f64)> + Clone,
+    ) {
         for call in &mut self.calls {
             call.elapsed += dt
         }
@@ -1192,9 +1199,11 @@ impl Show {
         let main = self.main_index();
         for (index, t) in self.timelines.iter_mut().enumerate() {
             let end = media
+                .clone()
                 .filter(|(name, _)| {
                     *name == t.name && t.obs_track.as_ref().is_some_and(|o| !o.clips.is_empty())
                 })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
                 .map_or(0., |(_, end)| {
                     let last = t.obs_track.as_ref().and_then(|track| track.clips.last());
                     if last.is_some_and(|clip| t.position < clip.start || end == 0.) {

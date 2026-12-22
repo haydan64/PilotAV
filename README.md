@@ -47,7 +47,7 @@ Open Status in a second tab. Show Engine reports actual cycle intervals, includi
 Open **Outputs** in the header. Checking **Lighting** starts transmission immediately. OBS and Playback still ask for confirmation. Uncheck it to stop it independently. Timeline transport continues.
 
 - **Lighting** controls DMX transmission. Other lighting sources can take over when you stop sending.
-- **OBS control** links one timeline with an OBS track. Releasing control leaves OBS on its current scene.
+- Each [OBS device](docs/protocols.md#multiple-obs-devices) appears once a timeline has an OBS track. Choose which timeline each device follows. Releasing control leaves OBS on its current scene.
 - Each claimed **Playback engine** controls its configured video and audio outputs together. Check for unconfirmed stops if a receiver disconnects.
 
 Under **Output > Universe settings**, leave the first field blank for show priority or enter a mapped output universe. Choose 0 through 200, blank to inherit on a universe, or off to disable it for both protocols. Save under a new name for older shows. Version 2 files require the updated engine. See [format](docs/show-format.md).

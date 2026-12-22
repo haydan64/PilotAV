@@ -315,7 +315,7 @@ async function sync(force = false) {
     const changed =
       !online ||
       data.rev !== state?.rev ||
-      data.obs.duration !== state?.obs?.duration ||
+      data.obsDevices.some((d,i) => d.duration !== state?.obsDevices?.[i]?.duration) ||
       force;
     if (!online || data.name !== state?.name) {
       selection =
@@ -920,11 +920,11 @@ function draw(changed, frameChanged = true) {
   const { show, values, owners, armed, user } = state;
   $("file").textContent = state.name + " ▾";
   $("file").disabled = user !== "operator";
-  const obsActive = state.obs.timeline !== null;
+  const obsActive = state.obsDevices.filter(d => d.timeline !== null);
   if ($("outputMenu").matches(":popover-open")) drawOutputChecks();
   const activeOutputs = [
     armed && "Lighting",
-    obsActive && "OBS control",
+    obsActive.length && "OBS ×" + obsActive.length,
     state.playbackActive && "Playback ×" + state.playbackActive,
   ].filter(Boolean);
   $("mode").textContent = state.sandbox ? "Outputs locked"
@@ -945,7 +945,7 @@ function draw(changed, frameChanged = true) {
   if (state.locating)
     release.textContent =
       (release.disabled ? "Locating Ch " : "End Locate · Ch ") + state.locating;
-  $("mode").className = armed || obsActive || state.playbackActive || state.pendingStops ? "live" : "";
+  $("mode").className = armed || obsActive.length || state.playbackActive || state.pendingStops ? "live" : "";
   $("manage").disabled = armed || !selection.length || user !== "operator";
   updateSelectionLabels();
   $("last").textContent = user + " / " + state.last;
@@ -1243,12 +1243,8 @@ function renderStatus() {
         ["Lighting", "Current value"],
         [
           ["Lighting", state.armed ? "Live" : "Sandbox"],
-          [
-            "OBS",
-            state.obs.timeline === null
-              ? "Off"
-              : state.obs.timeline + " · " + state.obs.status,
-          ],
+          ...(show.timelines.some(t => t.obs_track) ? state.obsDevices : [])
+            .map(d => [d.name, d.timeline === null ? "Off" : d.timeline + " · " + d.status]),
           ["Output status", state.status],
           ["Web listener", state.webBind],
           ["Lighting interface", state.interface],
@@ -1388,19 +1384,35 @@ const index = () => num("timeline"),
   current = () => state.show.timelines[index()];
 const editTime = (op, data = {}) => send({ op, index: index(), ...data });
 
-async function toggleObs(i = index()) {
+function linkedObs(t) {
+  return state.obsDevices.filter(d => d.timeline === t?.name)
+    .sort((a,b) => b.duration - a.duration)[0];
+}
+const catalogDevices = new Map();
+function catalogDevice() {
+  const name = current()?.name;
+  const live = state.obsDevices.findIndex(d => d.timeline === name);
+  return live >= 0 ? live : catalogDevices.get(name) ?? 0;
+}
+async function toggleObs(i = index(), device) {
+  if (device === undefined && state.obsDevices.length > 1) {
+    outputMenu.showPopover();
+    return;
+  }
+  device ??= 0;
+  const link = state.obsDevices[device];
   const rev = state.rev, t = state.show.timelines[i];
   if (!t?.obs_track) return;
-  if (state.obs.timeline === t.name)
-    return send({ op: "obs", index: null, rev });
+  if (link.timeline === t.name)
+    return send({ op: "obs", device, index: null, rev });
   if (
     await ask(
-      "Enable live OBS control for " +
+      "Enable " + link.name + " for " +
         t.name +
         "? This can switch Program and move visible media immediately, even with lighting disarmed. Restarting the engine disables the link.",
     )
   ) {
-    return send({ op: "obs", index: i, rev });
+    return send({ op: "obs", device, index: i, rev });
   }
 }
 async function removeObs() {
@@ -1794,7 +1806,7 @@ function renderTimeline(changed) {
   }
   const t = current(),
     p = t?.position || 0;
-  const obs = state.obs,
+  const obs = linkedObs(t) ?? state.obsDevices[0],
     linked = !!t && obs.timeline === t.name;
   timelineCues.draw(t, changed);
   for (const op of ["undo","redo"]) {
@@ -3107,7 +3119,7 @@ function openTimelineMenu(target, x, y) {
   } else if (lane?.classList.contains("obsLane")) {
     section("OBS · Program media");
     item(
-      state.obs.timeline === t.name
+      state.obsDevices.length > 1 ? "OBS outputs…" : linkedObs(t)
         ? "Disable OBS control"
         : "Enable OBS control…",
       () => toggleObs(),
@@ -3349,13 +3361,23 @@ function openScene(start, scene = null) {
   $("sceneTime").value = Number(start.toFixed(3));
   $("saveScene").textContent = scene == null ? "Add scene" : "Save clip";
   $("deleteScene").hidden = scene == null;
-  $("sceneLive").hidden = state.obs.timeline !== current().name;
+  $("sceneLive").hidden = !linkedObs(current());
+  $("sceneDeviceLabel").hidden = state.obsDevices.length < 2;
+  $("sceneDevice").replaceChildren(...state.obsDevices.map((d,i) => new Option(d.name,i)));
+  $("sceneDevice").value = catalogDevice();
+  $("sceneDevice").disabled = !!linkedObs(current());
   $("sceneError").textContent = "";
   $("sceneChoice").replaceChildren();
   $("sceneDialog").showModal();
   refreshScenes();
 }
+$("sceneDevice").onchange = () => {
+  catalogDevices.set(current().name, num("sceneDevice"));
+  refreshScenes();
+};
+let sceneRequest = 0;
 async function refreshScenes() {
+  const request = ++sceneRequest;
   const edit = sceneEdit,
     choice = $("sceneChoice"),
     previous = choice.value || edit.track.clips?.[edit.scene]?.scene;
@@ -3365,7 +3387,8 @@ async function refreshScenes() {
       true;
   $("sceneResult").textContent = "Reading OBS scenes…";
   try {
-    const { scenes, current } = await api("obs/scenes");
+    const { scenes, current } = await api("obs/scenes?device=" + num("sceneDevice"));
+    if (request !== sceneRequest) return;
     if (sceneEdit !== edit) return;
     choice.replaceChildren(...scenes.map((name) => new Option(name, name)));
     if (previous && !scenes.includes(previous)) {
@@ -3378,11 +3401,11 @@ async function refreshScenes() {
       ? "On Program · " + current
       : "No OBS scenes available";
   } catch (e) {
-    if (sceneEdit === edit)
+    if (request === sceneRequest && sceneEdit === edit)
       $("sceneResult").textContent =
         e.message + " · Check OBS WebSocket settings";
   } finally {
-    if (sceneEdit === edit) $("refreshScenes").disabled = false;
+    if (request === sceneRequest && sceneEdit === edit) $("refreshScenes").disabled = false;
   }
 }
 $("refreshScenes").onclick = refreshScenes;
@@ -3424,7 +3447,7 @@ async function saveSceneChange(edit, clip) {
       rev: edit.rev,
     })
   ) {
-    if (sceneEdit === edit) $("sceneDialog").close();
+    if (request === sceneRequest && sceneEdit === edit) $("sceneDialog").close();
   } else report($("feedback").textContent || "Unable to update scene clip");
 }
 async function deleteSceneClip(edit) {
@@ -3910,22 +3933,22 @@ function createObsEditor() {
     a.container === b.container && a.item === b.item && a.source === b.source;
   const names = { visible: "Visibility", volume: "Volume", mute: "Mute" };
   async function refresh() {
-    const seq = ++request,
+    const seq = ++request, device = catalogDevice(),
       scene = active()?.scene || "";
     if (!scene) {
-      catalog = { scene, sources: [] };
+      catalog = { device, scene, sources: [] };
       renderTimeline(true);
       return;
     }
-    catalog = { scene, loading: true };
+    catalog = { device, scene, loading: true };
     renderTimeline(true);
     try {
-      const data = await api("obs/sources", { scene });
+      const data = await api("obs/sources", { scene, device });
       if (seq !== request) return;
-      catalog = { ...data, scene };
+      catalog = { ...data, scene, device };
     } catch (e) {
       if (seq !== request) return;
-      catalog = { scene, error: e.message };
+      catalog = { device, scene, error: e.message };
     }
     if (open()) renderTimeline(true);
   }
@@ -3951,7 +3974,7 @@ function createObsEditor() {
     pixels = width;
     if (chosen >= clips().length) chosen = 0;
     const c = active();
-    if (catalog?.scene !== (c?.scene || "")) {
+    if (catalog?.device !== catalogDevice() || catalog?.scene !== (c?.scene || "")) {
       queueMicrotask(() => {
         if (open() && track()) refresh();
       });
@@ -4079,7 +4102,7 @@ function createObsEditor() {
       });
     updated[which] = { ...original, sources };
     if (
-      state.obs.timeline === current().name &&
+      linkedObs(current()) &&
       !(await ask(
         "OBS is linked. This edit may change Program visibility or shared audio immediately. Apply?",
       ))
@@ -4283,7 +4306,7 @@ $("embed").onclick = () => {
         end,
         last
           ? last.start +
-              ((state.obs.timeline === t.name && state.obs.duration) || 10)
+              (linkedObs(t)?.duration || 10)
           : 0,
       ) || 5;
   };
@@ -4582,37 +4605,55 @@ window.addEventListener("resize", () => {
   if (outputMenu.matches(":popover-open")) positionOutputs();
 });
 function drawOutputChecks() {
-  const light = $("lightOutput"), obs = $("obsOutput"), select = $("obsOutputTimeline");
+  const light = $("lightOutput"), list = $("obsOutputs");
   const readOnly = state.user !== "operator", blocked = readOnly || state.sandbox;
   light.checked = state.armed;
   light.disabled = readOnly || (!state.armed && (blocked || !state.destination));
   $("lightDetail").textContent = state.destination
     ? state.protocol + " · " + state.destination : "No destination configured";
   const choices = state.show.timelines.flatMap((t, i) => t.obs_track ? [[t.name, i]] : []);
-  const signature = JSON.stringify(choices);
+  const signature = JSON.stringify([choices, state.obsDevices.map(d => d.name)]);
   if (signature !== obsChoices) {
     obsChoices = signature;
-    select.replaceChildren(...choices.map(([name, i]) => new Option(name, i)));
-    if (choices.some(([, i]) => i === index())) select.value = index();
+    list.hidden = !choices.length;
+    list.replaceChildren();
+    if (!choices.length) return;
+    for (const [device, link] of state.obsDevices.entries()) {
+      const row = document.createElement("div");
+      row.innerHTML = '<label><input type="checkbox"><span><strong></strong><small></small></span></label><select></select>';
+      row.querySelector("strong").textContent = link.name;
+      const select = row.querySelector("select");
+      select.setAttribute("aria-label", link.name + " timeline");
+      select.replaceChildren(...choices.map(([name, i]) => new Option(name, i)));
+      if (choices.some(([, i]) => i === index())) select.value = index();
+      row.querySelector("input").onchange = e => {
+        const start = e.target.checked;
+        drawOutputChecks();
+        return start ? toggleObs(Number(select.value), device)
+          : send({ op: "obs", device, index: null });
+      };
+      list.append(row);
+    }
   }
-  obs.checked = state.obs.timeline !== null;
-  obs.disabled = readOnly || (!obs.checked && (blocked || !choices.length));
-  select.hidden = obs.checked || choices.length < 2;
-  select.disabled = blocked;
-  $("obsDetail").textContent = state.obs.timeline ??
-    (!choices.length ? "Add an OBS track to a timeline" : choices.length === 1 ? choices[0][0] : "Choose a timeline");
+  if (!choices.length) return;
+  for (const [i, link] of state.obsDevices.entries()) {
+    const row = list.children[i], check = row.querySelector("input"), select = row.querySelector("select");
+    check.checked = link.timeline !== null;
+    check.disabled = readOnly || (!check.checked && blocked);
+    select.hidden = check.checked || choices.length < 2;
+    select.disabled = blocked;
+    if (check.checked) select.value = choices.find(([name]) => name === link.timeline)?.[1] ?? choices[0][1];
+    const detail = check.checked ? link.timeline + " · " + link.status
+      : choices.length === 1 ? choices[0][0] : "Choose a timeline";
+    const label = row.querySelector("small");
+    if (label.textContent !== detail) label.textContent = detail;
+  }
 }
 $("lightOutput").onchange = (e) => {
   const start = e.target.checked;
   drawOutputChecks();
   return send(start ? { op: "arm", enable: true } : { op: "stopLighting" });
 };
-$("obsOutput").onchange = (e) => {
-  const start = e.target.checked;
-  drawOutputChecks();
-  return start ? toggleObs(num("obsOutputTimeline")) : send({ op: "obs", index: null });
-};
-
 async function pollOutputDevices() {
   clearTimeout(outputPoll);
   const request = ++outputRequest, list = $("playbackOutputs");

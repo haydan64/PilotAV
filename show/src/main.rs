@@ -7,7 +7,7 @@ mod obs;
 mod storage;
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, StatusCode},
     response::Html,
     routing::{get, post},
@@ -188,12 +188,11 @@ impl Desk {
             }
         }
         if self.show.advancing() {
-            self.show.tick_with_media(
+            self.show.tick_with_outputs(
                 elapsed.as_secs_f64(),
                 self.obs
-                    .timeline
-                    .as_deref()
-                    .map(|name| (name, self.obs.duration)),
+                    .iter()
+                    .filter_map(|link| link.timeline.as_deref().map(|name| (name, link.duration))),
             );
             self.cache = None;
         }
@@ -217,7 +216,7 @@ struct Desk {
     sandbox: bool,
     armed: bool,
     release_id: u64,
-    obs: obs::SyncState,
+    obs: Vec<obs::SyncState>,
     status: String,
     frames: u64,
     last: String,
@@ -225,6 +224,7 @@ struct Desk {
     redo: Vec<Vec<Timeline>>,
 }
 struct App {
+    devices: Vec<obs::Device>,
     live: live::Bus,
     media: media::Library,
     desk: Mutex<Desk>,
@@ -340,7 +340,9 @@ fn read_state(a: Shared, h: HeaderMap) -> Api {
         .collect();
 
     let mut data = json!({
-        "obs":d.obs,"user":user, "name":d.name, "rev":d.rev, "recovery":d.recovery,"sandbox":d.sandbox,"armed":d.armed, "status":d.status,
+        "obs":d.obs[0],"obsDevices":d.obs.iter().zip(&a.devices).map(|(link, device)| json!({
+            "name":device.name,"timeline":link.timeline,"duration":link.duration,"status":link.status
+        })).collect::<Vec<_>>(),"user":user, "name":d.name, "rev":d.rev, "recovery":d.recovery,"sandbox":d.sandbox,"armed":d.armed, "status":d.status,
         "locating":d.locate.as_ref().map(|f|f.id),
         "undoCount":d.undo.len(),"redoCount":d.redo.len(),
         "preview":d.preview,
@@ -554,6 +556,8 @@ enum Action {
         track: Option<automation::ObsTrack>,
     },
     Obs {
+        #[serde(default)]
+        device: usize,
         index: Option<usize>,
     },
     Transport {
@@ -1153,7 +1157,9 @@ fn apply(a: &App, r: Request, user: String) -> Api {
         a.live.stop();
         if stop_all {
             a.media.stop_outputs();
-            d.obs.select(None);
+            for link in &mut d.obs {
+                link.select(None);
+            }
         }
         d.release_id += 1;
         d.armed = false
@@ -1163,7 +1169,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             "Show changed. Review and retry".into(),
         ));
     }
-    if d.sandbox && matches!(r.action, Arm { enable: true } | Obs { index: Some(_) }) {
+    if d.sandbox && matches!(r.action, Arm { enable: true } | Obs { index: Some(_), .. }) {
         return Err(bad("Leave rehearsal lock before enabling output".into()));
     }
     if let BlindKeys { index, .. } = &r.action
@@ -1234,7 +1240,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
             d.sandbox = *enable;
             d.status = "DMX off".into();
         }
-        Obs { index } => {
+        Obs { device, index } => {
             let name = index
                 .map(|i| {
                     d.show
@@ -1245,7 +1251,10 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                         .ok_or_else(|| bad("Add an OBS track first".into()))
                 })
                 .transpose()?;
-            d.obs.select(name);
+            d.obs
+                .get_mut(*device)
+                .ok_or_else(|| bad("Unknown OBS device".into()))?
+                .select(name);
         }
         Locate {
             id, enable: false, ..
@@ -1356,7 +1365,9 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 _ => new_show(),
             };
             d = a.desk.lock().unwrap();
-            d.obs.select(None);
+            for link in &mut d.obs {
+                link.select(None);
+            }
             a.live.stop();
             d.release_id += 1;
             d.armed = false;
@@ -1504,28 +1515,30 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     {
         d.preview = None;
     }
-    if let Some(name) = &d.obs.timeline {
-        match d
-            .show
-            .timelines
-            .iter()
-            .position(|t| &t.name == name && t.obs_track.is_some())
-        {
-            None => d.obs.select(None),
-            Some(i)
-                if matches!(r.action, Undo | Redo)
-                    || matches!(r.action,Transport{index,..}|Timecode{index,..}|ObsTrack{index,..} if index==i) =>
+    let Desk { obs, show, .. } = &mut *d;
+    for link in obs {
+        if let Some(name) = &link.timeline {
+            match show
+                .timelines
+                .iter()
+                .position(|t| &t.name == name && t.obs_track.is_some())
             {
-                if !controls_only && !matches!(r.action, Transport { .. } | Timecode { .. }) {
-                    d.obs.duration = 0.;
-                }
-                if !controls_only
-                    && !matches!(&r.action,Transport{mode,..} if mode=="play"||mode=="pause")
+                None => link.select(None),
+                Some(i)
+                    if matches!(r.action, Undo | Redo)
+                        || matches!(r.action,Transport{index,..}|Timecode{index,..}|ObsTrack{index,..} if index==i) =>
                 {
-                    d.obs.sequence += 1
+                    if !controls_only && !matches!(r.action, Transport { .. } | Timecode { .. }) {
+                        link.duration = 0.;
+                    }
+                    if !controls_only
+                        && !matches!(&r.action,Transport{mode,..} if mode=="play"||mode=="pause")
+                    {
+                        link.sequence += 1
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
     // Explicit discontinuities must reach video even when the jump is
@@ -1563,22 +1576,39 @@ struct SelectionQuery {
 }
 #[derive(Deserialize)]
 struct SceneQuery {
+    #[serde(default)]
+    device: usize,
     scene: String,
 }
 async fn obs_sources(State(a): State<Shared>, h: HeaderMap, Json(q): Json<SceneQuery>) -> Api {
     if authorize(&a, &h)? != "operator" {
         return Err((StatusCode::FORBIDDEN, "Operator required".into()));
     }
-    let result = tokio::task::spawn_blocking(move || obs::inventory(&q.scene))
+    let device = a
+        .devices
+        .get(q.device)
+        .cloned()
+        .ok_or_else(|| bad("Unknown OBS device".into()))?;
+    let result = tokio::task::spawn_blocking(move || obs::inventory(device, &q.scene))
         .await
         .map_err(|e| bad(e.to_string()))?;
     result.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY, e))
 }
-async fn obs_scenes(State(a): State<Shared>, h: HeaderMap) -> Api {
+#[derive(Deserialize)]
+struct ObsQuery {
+    #[serde(default)]
+    device: usize,
+}
+async fn obs_scenes(State(a): State<Shared>, h: HeaderMap, Query(q): Query<ObsQuery>) -> Api {
     if authorize(&a, &h)? != "operator" {
         return Err((StatusCode::FORBIDDEN, "Operator required".into()));
     }
-    let result = tokio::task::spawn_blocking(obs::scenes)
+    let device = a
+        .devices
+        .get(q.device)
+        .cloned()
+        .ok_or_else(|| bad("Unknown OBS device".into()))?;
+    let result = tokio::task::spawn_blocking(move || obs::scenes(device))
         .await
         .map_err(|_| bad("OBS query failed".into()))?;
     result
@@ -1889,8 +1919,9 @@ async fn main() {
         .await
         .unwrap_or_else(|e| panic!("Cannot listen on {}: {e}", network.bind));
     network.bind = listener.local_addr().unwrap().to_string();
-    let mut obs = obs::restore(&directory, &name, &mut show);
-    obs.select(None);
+    let devices = obs::devices(&directory).expect("Read obs-devices.json");
+    obs::restore(&directory, &name, &mut show);
+    let obs = vec![obs::SyncState::default(); devices.len()];
     let mut desk = Desk {
         at: Instant::now(),
         epoch: 0,
@@ -1922,6 +1953,7 @@ async fn main() {
         checkpoint: Mutex::default(),
         files: Mutex::new(()),
         desk: Mutex::new(desk),
+        devices,
         live: live::Bus::new(&initial),
         sessions: Mutex::new(HashMap::new()),
         users,
@@ -1940,7 +1972,9 @@ async fn main() {
         .spawn(move || engine(run, socket, cid, initial))
         .expect("lighting thread");
     obs::start_checkpoints(a.clone());
-    obs::start(a.clone());
+    for i in 0..a.devices.len() {
+        obs::start(a.clone(), i);
+    }
     let auto = a.clone();
     thread::spawn(move || {
         loop {
@@ -2076,7 +2110,9 @@ async fn main() {
             desk.sandbox = true;
             desk.armed = false;
             desk.release_id += 1;
-            desk.obs.select(None);
+            for link in &mut desk.obs {
+                link.select(None);
+            }
             a.media.stop_outputs();
         }
         // Keep serving signed stop responses during the final receiver polls.

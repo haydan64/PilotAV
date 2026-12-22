@@ -135,6 +135,9 @@ async function run() {
       receiver.once("error",reject);
       receiver.bind(5568,"127.0.0.1",resolve);
     });
+    fs.writeFileSync(path.join(root,"obs-devices.json"), JSON.stringify([
+      {name:"OBS East",address:"127.0.0.1:0"}, {name:"OBS West",address:"127.0.0.2:0"}
+    ]));
     const base=await launch("show",{PILOTAV_BIND:"127.0.0.1:0",PILOTAV_DATA:root,
       PILOTAV_OPERATOR:"operator-test",PILOTAV_DEST:"127.0.0.1",PILOTAV_INTERFACE:"127.0.0.1",PILOTAV_OBS_ADDR:"127.0.0.1:0"});
     let token="";
@@ -201,7 +204,7 @@ async function run() {
       assert.equal(await desk.locator("#arm,#releaseAll,#rehearsal").count(), 0);
       await desk.click("#outputToggle");
       await desk.getByText("No claimed engines", {exact:true}).waitFor();
-      assert.ok(await desk.isDisabled("#obsOutput"));
+      assert.ok(await desk.isHidden("#obsOutputs"));
       await desk.click("#lightOutput");
       await desk.waitForFunction(() => state.armed && !busy);
       assert.equal(await desk.isVisible("#question"), false);
@@ -245,6 +248,24 @@ async function run() {
       assert.deepEqual(requests, [false,true].map(run => ({handle:"Front",run,startTicket:"start-Front"})));
       await desk.keyboard.press("Escape");
       await desk.unroute("**/playback/link");
+      await edit("obsTrack", {track:{start:0,clips:[{start:0,scene:"Intro"}]}});
+      await desk.click("#outputToggle");
+      await desk.waitForSelector("#obsOutputs input");
+      assert.equal(await desk.locator("#obsOutputs input").count(),2);
+      for (const i of [1,0]) {
+        if (await desk.isHidden("#outputMenu")) await desk.click("#outputToggle");
+        await desk.locator("#obsOutputs input").nth(i).click();
+        await desk.click('#question button[value="ok"]');
+        await desk.waitForFunction(i => state.obsDevices[i].timeline === "Concert" && !busy, i);
+      }
+      if (await desk.isHidden("#outputMenu")) await desk.click("#outputToggle");
+      await desk.locator("#obsOutputs input").first().click();
+      await desk.waitForFunction(() => !busy && !state.obsDevices[0].timeline);
+      assert.equal((await api("state")).obsDevices[1].timeline,"Concert");
+      await edit("obsTrack", {track:null});
+      await desk.waitForFunction(() => !state.obsDevices[1].timeline && document.querySelector("#obsOutputs").hidden);
+      await desk.keyboard.press("Escape");
+      console.log("OBS visibility and independent devices passed");
       console.log("Outputs menu, one-click lighting, isolated Playback and transport independence passed");
       await clips.first().click();
       await clips.nth(1).click({modifiers:["Control"]});

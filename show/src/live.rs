@@ -53,7 +53,7 @@ pub(super) struct Bus {
     latest: Mutex<Arc<Sample>>,
     permit: AtomicU64,
     pub exiting: AtomicBool,
-    duration: AtomicU64,
+    duration: Vec<AtomicU64>,
 }
 impl Bus {
     pub fn new(program: &Program) -> Self {
@@ -62,7 +62,7 @@ impl Bus {
             latest: Mutex::new(program.sample()),
             permit: AtomicU64::new(0),
             exiting: AtomicBool::new(false),
-            duration: AtomicU64::new(0),
+            duration: program.desk.obs.iter().map(|_| AtomicU64::new(0)).collect(),
         }
     }
     pub fn sample(&self) -> Arc<Sample> {
@@ -86,11 +86,13 @@ impl Bus {
             .permit
             .compare_exchange(epoch, 0, Ordering::AcqRel, Ordering::Acquire);
     }
-    pub fn duration(&self, seconds: f64) {
-        self.duration.store(seconds.to_bits(), Ordering::Release)
+    pub fn duration(&self, device: usize, seconds: f64) {
+        self.duration[device].store(seconds.to_bits(), Ordering::Release)
     }
     pub fn publish(&self, d: &mut Desk) {
-        self.duration(d.obs.duration);
+        for (device, link) in d.obs.iter().enumerate() {
+            self.duration(device, link.duration);
+        }
         let program = d.program();
         let previous = self.pending.lock().unwrap().replace(program);
         drop(previous);
@@ -101,7 +103,9 @@ impl Bus {
             next.desk.frames = current.desk.frames;
             *current = next;
         }
-        current.desk.obs.duration = f64::from_bits(self.duration.load(Ordering::Acquire));
+        for (link, value) in current.desk.obs.iter_mut().zip(&self.duration) {
+            link.duration = f64::from_bits(value.load(Ordering::Acquire));
+        }
     }
     pub fn report(&self, current: &Program) {
         let sample = current.sample();

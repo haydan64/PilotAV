@@ -1,4 +1,4 @@
-//! One worker follows the latest transport snapshot. Socket I/O never holds the desk lock.
+//! One worker per device follows the latest transport snapshot. Socket I/O never holds the desk lock.
 use super::Shared;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -44,21 +44,22 @@ struct Resume {
     timeline: String,
     track: pilotav_lighting::automation::ObsTrack,
     position: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    others: Vec<Resume>,
 }
 #[derive(Default)]
 pub(super) struct Checkpoint {
-    last: Option<(u64, f64)>,
+    last: Option<(u64, Vec<f64>)>,
 }
 const RESUME: &str = "obs-resume.json";
 pub(super) fn restore(
     dir: &std::path::Path,
     name: &str,
     show: &mut pilotav_lighting::automation::Show,
-) -> SyncState {
-    let mut state = SyncState::default();
+) {
     let path = dir.join(RESUME);
     if !path.exists() {
-        return state;
+        return;
     }
     let saved = std::fs::read(&path)
         .ok()
@@ -68,19 +69,29 @@ pub(super) fn restore(
         && let Some(i) = show.timelines.iter().position(|t| t.name == saved.timeline)
     {
         let mut candidate = show.clone();
+        for other in saved.others {
+            if other.show == name
+                && let Some(t) = candidate
+                    .timelines
+                    .iter_mut()
+                    .find(|t| t.name == other.timeline)
+            {
+                t.position = other.position;
+                t.obs_track = Some(other.track);
+                t.playing = false;
+            }
+        }
         let t = &mut candidate.timelines[i];
         t.position = saved.position;
         t.obs_track = Some(saved.track);
         t.playing = false;
         if candidate.validate().is_ok() {
             *show = candidate;
-            state.select(Some(saved.timeline));
-            return state;
+            return;
         }
     }
     eprintln!("Ignoring invalid or unmatched OBS session");
     let _ = std::fs::remove_file(path);
-    state
 }
 pub(super) fn checkpoint(app: &super::App) -> std::io::Result<()> {
     // Serialize publishers, then re-read the latest desk state. A concurrent
@@ -89,12 +100,17 @@ pub(super) fn checkpoint(app: &super::App) -> std::io::Result<()> {
     let path = app.directory.join(RESUME);
     let mut d = app.desk.lock().unwrap();
     d.sync_live(&app.live);
-    let Some(t) = d
-        .obs
-        .timeline
-        .as_ref()
-        .and_then(|name| d.show.timelines.iter().find(|t| &t.name == name))
-    else {
+    let linked: Vec<_> = d
+        .show
+        .timelines
+        .iter()
+        .filter(|t| {
+            d.obs
+                .iter()
+                .any(|link| link.timeline.as_ref() == Some(&t.name))
+        })
+        .collect();
+    let Some((t, rest)) = linked.split_first() else {
         drop(d);
         if cache.last.is_some() || path.exists() {
             match std::fs::remove_file(path) {
@@ -104,16 +120,19 @@ pub(super) fn checkpoint(app: &super::App) -> std::io::Result<()> {
         }
         return Ok(());
     };
-    let key = (d.rev, t.position);
-    if cache.last == Some(key) {
+    let key = (d.rev, linked.iter().map(|t| t.position).collect());
+    if cache.last.as_ref() == Some(&key) {
         return Ok(());
     }
-    let resume = Resume {
+    let snapshot = |t: &pilotav_lighting::automation::Timeline| Resume {
         show: d.name.clone(),
         timeline: t.name.clone(),
         track: t.obs_track.clone().expect("linked track"),
         position: t.position,
+        others: Vec::new(),
     };
+    let mut resume = snapshot(t);
+    resume.others = rest.iter().map(|t| snapshot(t)).collect();
     drop(d);
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, serde_json::to_vec(&resume)?)?;
@@ -268,8 +287,8 @@ struct Item {
     media: bool,
     nested: bool,
 }
-pub fn inventory(scene: &str) -> Result<Value> {
-    let mut client = configured_client()?;
+pub fn inventory(device: Device, scene: &str) -> Result<Value> {
+    let mut client = device.connect()?;
     let scene = if scene.is_empty() {
         client.program()?
     } else {
@@ -328,13 +347,68 @@ impl Control {
     }
 }
 
-fn configured_client() -> Result<Client> {
-    let addr = env::var("PILOTAV_OBS_ADDR").unwrap_or_else(|_| "127.0.0.1:4455".into());
-    let password = env::var("PILOTAV_OBS_PASSWORD").unwrap_or_default();
-    Client::connect(&addr, &password)
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Device {
+    pub name: String,
+    address: SocketAddr,
+    #[serde(default)]
+    password_id: Option<String>,
 }
-pub fn scenes() -> Result<Value> {
-    let mut client = configured_client()?;
+impl Device {
+    fn connect(&self) -> Result<Client> {
+        let key = self.password_id.as_ref().map_or_else(
+            || "PILOTAV_OBS_PASSWORD".to_string(),
+            |id| format!("PILOTAV_OBS_PASSWORD_{id}"),
+        );
+        Client::connect(
+            &self.address.to_string(),
+            &env::var(&key).unwrap_or_default(),
+        )
+        .map_err(|e| {
+            if e == "Set PILOTAV_OBS_PASSWORD" {
+                format!("Set {key}")
+            } else {
+                e
+            }
+        })
+    }
+}
+
+pub fn devices(dir: &std::path::Path) -> Result<Vec<Device>> {
+    let devices: Vec<Device> = match std::fs::read(dir.join("obs-devices.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![Device {
+            name: "OBS control".into(),
+            address: env::var("PILOTAV_OBS_ADDR")
+                .unwrap_or_else(|_| "127.0.0.1:4455".into())
+                .parse()
+                .map_err(|_| "Invalid PILOTAV_OBS_ADDR")?,
+            password_id: None,
+        }],
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut names = HashSet::new();
+    let mut addresses = HashSet::new();
+    if !(1..=16).contains(&devices.len())
+        || devices.iter().any(|d| {
+            d.name.trim().is_empty()
+                || d.name.len() > 80
+                || !names.insert(d.name.trim().to_lowercase())
+                || !addresses.insert(d.address)
+                || d.password_id.as_ref().is_some_and(|id| {
+                    id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+        })
+    {
+        return Err(
+            "Expected 1–16 distinct OBS names and addresses with valid password IDs".into(),
+        );
+    }
+    Ok(devices)
+}
+pub fn scenes(device: Device) -> Result<Value> {
+    let mut client = device.connect()?;
     client.scene_list()
 }
 #[derive(Clone)]
@@ -348,17 +422,18 @@ struct Target {
     waiting: bool,
     controls: Vec<Control>,
 }
-fn target(app: &Shared) -> Option<Target> {
+fn target(app: &Shared, device: usize) -> Option<Target> {
     let mut d = app.desk.lock().unwrap();
+    d.obs[device].timeline.as_ref()?;
     d.sync_live(&app.live);
-    let name = d.obs.timeline.as_ref()?;
+    let name = d.obs[device].timeline.as_ref()?;
     let t = d.show.timelines.iter().find(|t| &t.name == name)?;
     Some(scene_target(
         d.show.scene_at(t, t.position),
         t.position,
         t.playing,
-        d.obs.session,
-        d.obs.sequence,
+        d.obs[device].session,
+        d.obs[device].sequence,
     ))
 }
 #[cfg(test)]
@@ -634,7 +709,7 @@ impl Follow {
         Ok((label, duration))
     }
 }
-pub fn start(app: Shared) {
+pub fn start(app: Shared, device: usize) {
     thread::spawn(move || {
         let mut link = None;
         let mut last: Option<Target> = None;
@@ -642,7 +717,7 @@ pub fn start(app: Shared) {
         let mut pending = None;
         loop {
             thread::sleep(Duration::from_millis(20));
-            let Some(t) = target(&app) else {
+            let Some(t) = target(&app, device) else {
                 link = None;
                 last = None;
                 continue;
@@ -681,7 +756,7 @@ pub fn start(app: Shared) {
 
             last = Some(t.clone());
             let current = || {
-                target(&app).is_some_and(|p| {
+                target(&app, device).is_some_and(|p| {
                     p.session == t.session
                         && p.sequence == t.sequence
                         && p.origin == t.origin
@@ -695,7 +770,7 @@ pub fn start(app: Shared) {
                 let reconnect = link.is_none();
                 if reconnect {
                     link = Some(Follow {
-                        client: configured_client()?,
+                        client: app.devices[device].connect()?,
                         scene: String::new(),
                         inputs: vec![],
                         audio: HashMap::new(),
@@ -708,14 +783,14 @@ pub fn start(app: Shared) {
                     .update(&t, force || reconnect, current)
             })();
             let mut d = app.desk.lock().unwrap();
-            if d.obs.session != t.session || d.obs.sequence != t.sequence {
+            if d.obs[device].session != t.session || d.obs[device].sequence != t.sequence {
                 continue;
             }
             match result {
                 Ok((label, duration)) => {
-                    d.obs.status = label;
-                    d.obs.duration = duration;
-                    app.live.duration(duration);
+                    d.obs[device].status = label;
+                    d.obs[device].duration = duration;
+                    app.live.duration(device, duration);
                     due = Instant::now()
                         + Duration::from_millis(if t.playing && !t.controls.is_empty() {
                             40
@@ -725,7 +800,7 @@ pub fn start(app: Shared) {
                 }
                 Err(e) => {
                     link = None;
-                    d.obs.status = format!("{e} · retrying");
+                    d.obs[device].status = format!("{e} · retrying");
                     due = Instant::now() + Duration::from_secs(2);
                 }
             }
@@ -747,6 +822,47 @@ mod tests {
             scene: None,
             waiting: false,
             controls: vec![],
+        }
+    }
+    #[test]
+    fn independent_device_scene_lists() {
+        let servers = ["Stage", "Lobby"].map(|name| {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let device = Device {
+                name: name.into(),
+                address: server.local_addr().unwrap(),
+                password_id: None,
+            };
+            let worker = thread::spawn(move || {
+                let (tcp, _) = server.accept().unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.send(Message::text(
+                    json!({"op":0,"d":{"rpcVersion":1}}).to_string(),
+                ))
+                .unwrap();
+                ws.read().unwrap();
+                ws.send(Message::text(
+                    json!({"op":2,"d":{"negotiatedRpcVersion":1}}).to_string(),
+                ))
+                .unwrap();
+                let req: Value =
+                    serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+                assert_eq!(req["d"]["requestType"], "GetSceneList");
+                ws.send(Message::text(json!({"op":7,"d":{
+                    "requestId":req["d"]["requestId"],"requestStatus":{"result":true},
+                    "responseData":{"scenes":[{"sceneName":name}],"currentProgramSceneName":name}
+                }}).to_string())).unwrap();
+            });
+            (device, worker)
+        });
+        for (device, worker) in servers.into_iter().rev() {
+            let name = device.name.clone();
+            assert_eq!(
+                scenes(device).unwrap(),
+                json!({"scenes":[name],"current":name})
+            );
+            worker.join().unwrap();
         }
     }
     #[test]
