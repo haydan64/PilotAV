@@ -293,9 +293,12 @@ function connection(ok) {
     $("files"),
     $("console"),
     $("file"),
+    $("outputToggle"),
+    $("outputMenu"),
   ])
     el.inert = !ok;
   if (!ok) {
+    if ($("outputMenu").matches(":popover-open")) $("outputMenu").hidePopover();
     closeTimelineMenu();
     for (const modal of all("dialog[open]")) modal.close("cancel");
     $("cmd").value = "";
@@ -347,10 +350,10 @@ async function send(action, sheet = val("sheet") || "Main") {
   // on the server and must not clear the in-flight edit's busy flag.
   if (busy) {
     if (!((action.op === "arm" && action.enable === false) ||
-          (action.op === "sandbox" && action.enable === true))) return false;
+          action.op === "stopLighting")) return false;
     try {
       await api("action", { rev: state.rev, action });
-      tell(action.op === "sandbox" ? "Output stop and lock requested" : "All output stops requested");
+      tell(action.op === "stopLighting" ? "Lighting stop requested" : "All output stops requested");
       return true;
     } catch (err) {
       tell("Output stop unconfirmed. " + err.message, true);
@@ -407,8 +410,7 @@ async function send(action, sheet = val("sheet") || "Main") {
     }
     if (action.op === "arm")
       tell(action.enable ? "Lighting enabled" : "Lighting off · Playback stops requested · OBS control released");
-    else if (action.op === "sandbox")
-      tell(action.enable ? "Output starts locked · Playback stops requested" : "Outputs unlocked · Nothing started");
+    else if (action.op === "stopLighting") tell("Lighting off");
     else tell(action.line || action.op + " · OK");
     return true;
   } catch (e) {
@@ -919,17 +921,7 @@ function draw(changed, frameChanged = true) {
   $("file").textContent = state.name + " ▾";
   $("file").disabled = user !== "operator";
   const obsActive = state.obs.timeline !== null;
-  $("arm").disabled = state.sandbox || armed || !state.destination || user !== "operator";
-  $("arm").textContent = armed ? "Lighting on" : "Enable lighting";
-  $("arm").title = state.sandbox ? "Unlock outputs first"
-    : armed ? "Lighting transmission enabled"
-    : !state.destination ? "Configure a lighting destination first"
-    : "Start lighting transmission only. Playback and OBS are separate.";
-  $("rehearsal").textContent = state.sandbox ? "Unlock outputs" : "Stop & lock";
-  $("rehearsal").title = state.sandbox
-    ? "Allow output starts again without starting anything"
-    : "Stop all outputs and block new starts until unlocked or the engine restarts";
-  $("rehearsal").disabled = $("releaseAll").disabled = user !== "operator";
+  if ($("outputMenu").matches(":popover-open")) drawOutputChecks();
   const activeOutputs = [
     armed && "Lighting",
     obsActive && "OBS control",
@@ -1388,23 +1380,13 @@ $("lightingSettings").onclick = () => {
     return tell("Use priority 0-200");
   send({op:"lighting", settings});
 };
-$("arm").onclick = async () => {
+async function enableLighting() {
   const rev = state.rev;
-  if (
-    await ask(
-      "Send the current lighting look to " +
-        state.destination +
-        " via " +
-        state.protocol +
-        " on " +
-        state.interface +
-        " now?",
-    )
-  )
-    send({ op: "arm", enable: true, rev });
-};
-$("rehearsal").onclick = () => send({op:"sandbox", enable:!state.sandbox});
-$("releaseAll").onclick = () => send({ op: "arm", enable: false });
+  if (await ask("Send the current lighting look to " + state.destination +
+      " via " + state.protocol + " on " + state.interface + " now?"))
+    return send({ op: "arm", enable: true, rev });
+}
+
 let multi = [], copiedSet = null;
 let selectedClip = null,
   clipboard = null,
@@ -1413,10 +1395,9 @@ const index = () => num("timeline"),
   current = () => state.show.timelines[index()];
 const editTime = (op, data = {}) => send({ op, index: index(), ...data });
 
-async function toggleObs() {
-  const rev = state.rev,
-    i = index(),
-    t = current();
+async function toggleObs(i = index()) {
+  const rev = state.rev, t = state.show.timelines[i];
+  if (!t?.obs_track) return;
   if (state.obs.timeline === t.name)
     return send({ op: "obs", index: null, rev });
   if (
@@ -3136,7 +3117,7 @@ function openTimelineMenu(target, x, y) {
       state.obs.timeline === t.name
         ? "Disable OBS control"
         : "Enable OBS control…",
-      toggleObs,
+      () => toggleObs(),
       operator,
     );
     item("Add tracks…", () => $("addTrack").click(), operator);
@@ -4589,6 +4570,124 @@ function updateOutputs(devices) {
 function manageError(e) {
   $("receiverStatus").textContent = e.message;
 }
+async function setPlaybackOutput(device, run) {
+  if (run && !(await ask("Start enabled video and audio outputs on " + device.name + "?")))
+    return;
+  await api("playback/link", { handle: device.handle, run, startTicket: device.startTicket });
+}
+
+const outputMenu = $("outputMenu");
+let outputPoll, outputRequest = 0, obsChoices;
+function positionOutputs() {
+  const button = $("outputToggle").getBoundingClientRect();
+  outputMenu.style.top = button.bottom + 6 + "px";
+  outputMenu.style.right = Math.max(8, Math.min(innerWidth - button.right,
+    innerWidth - outputMenu.offsetWidth - 8)) + "px";
+  outputMenu.style.maxHeight = Math.max(100, innerHeight - button.bottom - 14) + "px";
+}
+window.addEventListener("resize", () => {
+  if (outputMenu.matches(":popover-open")) positionOutputs();
+});
+function drawOutputChecks() {
+  const light = $("lightOutput"), obs = $("obsOutput"), select = $("obsOutputTimeline");
+  const readOnly = state.user !== "operator", blocked = readOnly || state.sandbox;
+  light.checked = state.armed;
+  light.disabled = readOnly || (!state.armed && (blocked || !state.destination));
+  $("lightDetail").textContent = state.destination
+    ? state.protocol + " · " + state.destination : "No destination configured";
+  const choices = state.show.timelines.flatMap((t, i) => t.obs_track ? [[t.name, i]] : []);
+  const signature = JSON.stringify(choices);
+  if (signature !== obsChoices) {
+    obsChoices = signature;
+    select.replaceChildren(...choices.map(([name, i]) => new Option(name, i)));
+    if (choices.some(([, i]) => i === index())) select.value = index();
+  }
+  obs.checked = state.obs.timeline !== null;
+  obs.disabled = readOnly || (!obs.checked && (blocked || !choices.length));
+  select.hidden = obs.checked || choices.length < 2;
+  select.disabled = blocked;
+  $("obsDetail").textContent = state.obs.timeline ??
+    (!choices.length ? "Add an OBS track to a timeline" : choices.length === 1 ? choices[0][0] : "Choose a timeline");
+}
+$("lightOutput").onchange = (e) => {
+  const start = e.target.checked;
+  drawOutputChecks();
+  return start ? enableLighting() : send({ op: "stopLighting" });
+};
+$("obsOutput").onchange = (e) => {
+  const start = e.target.checked;
+  drawOutputChecks();
+  return start ? toggleObs(num("obsOutputTimeline")) : send({ op: "obs", index: null });
+};
+
+async function pollOutputDevices() {
+  clearTimeout(outputPoll);
+  const request = ++outputRequest, list = $("playbackOutputs");
+  if (state.user !== "operator") {
+    list.innerHTML = "<small>Operator access required</small>";
+    return;
+  }
+  try {
+    const devices = (await api("playback/link")).filter(d => d.claimed);
+    if (request !== outputRequest || !outputMenu.matches(":popover-open")) return;
+    if (!devices.length) {
+      list.innerHTML = "<small>No claimed engines</small>";
+      return;
+    }
+    const handles = new Set(devices.map(d => d.handle));
+    for (const row of Array.from(list.children))
+      if (!handles.has(row.device?.handle)) row.remove();
+    for (const d of devices) {
+      let row = Array.from(list.children).find(r => r.device.handle === d.handle);
+      if (!row) {
+        row = document.createElement("label");
+        row.innerHTML = '<input type="checkbox"><span><strong></strong><small></small></span>';
+        row.firstChild.onchange = async (e) => {
+          const check = e.target, run = check.checked;
+          check.checked = row.device.active;
+          row.pending = check.disabled = true;
+          $("outputNote").textContent = "";
+          try {
+            await setPlaybackOutput(row.device, run);
+          } catch (err) {
+            $("outputNote").textContent = err.message;
+            tell(err.message, true);
+          } finally {
+            row.pending = false;
+            if (outputMenu.matches(":popover-open")) pollOutputDevices();
+          }
+        };
+        list.append(row);
+      }
+      row.device = d;
+      const enabled = d.config.outputs.some(o => o.enabled);
+      row.firstChild.checked = d.active;
+      row.firstChild.disabled = row.pending || !d.active &&
+        (state.sandbox || !d.online || !d.report?.boot || d.pendingStop || !enabled);
+      row.querySelector("strong").textContent = d.name;
+      row.querySelector("small").textContent = d.pendingStop ? "Stop unconfirmed"
+        : !d.online || !d.report?.boot ? "Offline" : !enabled ? "No outputs enabled"
+        : d.report.renderer?.running ? "Output active" : d.active ? "Starting…" : "Standby";
+    }
+  } catch (err) {
+    if (request === outputRequest) list.innerHTML = "<small>Playback status unavailable</small>";
+  } finally {
+    if (request === outputRequest && outputMenu.matches(":popover-open"))
+      outputPoll = setTimeout(pollOutputDevices, 1500);
+  }
+}
+outputMenu.ontoggle = () => {
+  clearTimeout(outputPoll);
+  outputRequest++;
+  if (!outputMenu.matches(":popover-open")) return;
+  positionOutputs();
+  obsChoices = null;
+  drawOutputChecks();
+  $("outputNote").textContent = "";
+  $("playbackOutputs").innerHTML = "<small>Checking engines…</small>";
+  pollOutputDevices();
+};
+
 let receiverList = [];
 async function refreshReceivers() {
   const rows = await api("playback/link");
@@ -4664,14 +4763,8 @@ $("mediaDevices").onclick = async (e) => {
     const handle = b.dataset.run,
       device = receiverList.find((d) => d.handle === handle);
     if (!device) return;
-    const run = !device.active;
-    if (
-      run &&
-      !(await ask("Start enabled video and audio outputs on " + name + "?"))
-    )
-      return;
     try {
-      await api("playback/link", { handle, run, startTicket: device.startTicket });
+      await setPlaybackOutput(device, !device.active);
       $("receiverStatus").textContent = "";
       await refreshReceivers();
     } catch (e) {

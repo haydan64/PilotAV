@@ -14,14 +14,12 @@ test("busy console dispatches only immediate releases and preserves edit state",
     sync: async () => {}, tell: () => {},
   });
   vm.runInContext(dispatch, context);
-  for (const op of ["arm", "sandbox"]) {
-    const enable = op === "sandbox";
-    assert.equal(await context.send({op, enable}), true);
-    assert.equal(await context.send({op, enable: !enable}), false);
-    assert.equal(context.busy, true);
-  }
+  assert.equal(await context.send({op:"arm",enable:false}), true);
+  assert.equal(await context.send({op:"stopLighting"}), true);
+  assert.equal(await context.send({op:"arm",enable:true}), false);
+  assert.equal(context.busy, true);
   assert.equal(await context.send({op: "save"}), false);
   context.online = false;
   assert.equal(await context.send({op: "arm", enable: false}), false);
-  assert.deepEqual(calls, [["action", {op:"arm",enable:false}], ["action", {op:"sandbox",enable:true}]]);
+  assert.deepEqual(calls, [["action", {op:"arm",enable:false}], ["action", {op:"stopLighting"}]]);
 });

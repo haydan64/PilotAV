@@ -588,6 +588,7 @@ enum Action {
         enable: bool,
         open: Option<u8>,
     },
+    StopLighting,
     Arm {
         enable: bool,
     },
@@ -1137,20 +1138,23 @@ fn edit(s: &mut Show, r: &Request) -> Result<Vec<u32>> {
 fn apply(a: &App, r: Request, user: String) -> Api {
     use Action::*;
     // Cut the wire permit before waiting on a stalled editor or file lock.
-    if matches!(r.action, Arm { enable: false } | Sandbox { enable: true }) {
+    let stop_all = matches!(r.action, Arm { enable: false } | Sandbox { enable: true });
+    let stop_lighting = stop_all || matches!(r.action, StopLighting);
+    if stop_lighting {
         a.live.stop();
     }
-    let _files = (!matches!(r.action, Arm { enable: false } | Sandbox { enable: true }))
-        .then(|| a.files.lock().unwrap());
+    let _files = (!stop_lighting).then(|| a.files.lock().unwrap());
     let mut d = a.desk.lock().unwrap();
     d.sync_live(&a.live);
     if d.shutting_down {
         return Err(bad("Engine shutting down".into()));
     }
-    if matches!(r.action, Arm { enable: false } | Sandbox { enable: true }) {
+    if stop_lighting {
         a.live.stop();
-        a.media.stop_outputs();
-        d.obs.select(None);
+        if stop_all {
+            a.media.stop_outputs();
+            d.obs.select(None);
+        }
         d.release_id += 1;
         d.armed = false
     } else if r.rev != d.rev {
@@ -1282,6 +1286,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
                 levels,
             });
         }
+        StopLighting => d.status = "DMX off".into(),
         Arm { enable } => {
             if *enable
                 && (a.network.dest == Destination::Disabled
@@ -1479,6 +1484,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     if matches!(
         r.action,
         Sandbox { .. }
+            | StopLighting
             | Arm { .. }
             | New { .. }
             | Open { .. }
@@ -1490,7 +1496,7 @@ fn apply(a: &App, r: Request, user: String) -> Api {
     }
     if matches!(
         r.action,
-        Sandbox { .. } | Arm { .. } | New { .. } | Open { .. }
+        Sandbox { .. } | StopLighting | Arm { .. } | New { .. } | Open { .. }
     ) || matches!(&r.action,Transport{mode,index,..} if (mode=="stop" || mode=="release") && d.preview.as_ref()==Some(&d.show.timelines[*index].name))
         || d.preview
             .as_ref()

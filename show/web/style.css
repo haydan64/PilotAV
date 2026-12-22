@@ -1978,28 +1978,35 @@ nav button {
 #fixtureReport { white-space:pre-wrap; overflow-wrap:anywhere; display:block; max-height:140px; overflow:auto; color:var(--amber); }
 #patch select, #fixtureDrop input { width:100%; min-width:0; }
 
-#outputControls {
+#outputToggle { white-space: nowrap; }
+#outputMenu {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  width: min(320px, calc(100vw - 16px));
+  border: 1px solid #49535d;
+  background: #171c21;
+  color: #edf5fc;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px #0009;
+  padding: 8px;
+  overflow-y: auto;
+}
+#outputMenu label {
   display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
+  align-items: center;
+  padding: 10px;
+  gap: 12px;
+  color: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
 }
-#outputControls button { white-space: nowrap; }
-#releaseAll {
-  border-color: #965449;
-  color: #ffb2a5;
-}
-#releaseAll:hover:enabled { background: #662d28; color: white; }
-#outputGuide {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr));
-  gap: 1px;
-  background: var(--line);
-  border-bottom: 1px solid var(--line);
-}
-#outputGuide > div { background: #191d22; padding: 12px; }
-#outputGuide b { color: var(--accent); }
-#outputGuide p { margin: 5px 0 0; line-height: 1.4; color: #bec6cc; }
-@media (max-width: 1540px) {
-  header nav { order: 5; width: 100%; }
-  header nav button { flex: 1; padding: 0 6px; }
-}
+#outputMenu label:hover { background: #253039; }
+#outputMenu input { flex: none; margin: 0; width: 17px; height: 17px; accent-color: #6ae1c7; }
+#outputMenu label:has(:disabled) { color: #a4afbb; cursor: default; }
+#outputMenu small { display: block; color: #a6b4c1; font-size: 12px; margin-top: 3px; }
+#outputMenu h2 { margin: 8px 10px 2px; }
+#outputMenu select { width: calc(100% - 49px); margin: 0 10px 6px 39px; }
+#outputMenu #outputNote:not(:empty) { color: var(--amber); margin: 8px 10px; }
+#playbackOutputs > small { padding: 8px 10px; }

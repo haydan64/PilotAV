@@ -198,26 +198,51 @@ async function run() {
       await desk.click('[data-mode="stop"]');
       await desk.waitForFunction(() => !state.preview && state.positions[0] === 0);
       console.log("Capture, release, paused recapture and stop passed");
-      const lighting = desk.locator("#outputControls #arm");
-      const lock = desk.locator("#rehearsal");
-      assert.equal(await lighting.textContent(), "Enable lighting");
-      await lock.click();
-      await desk.waitForFunction(() => state.sandbox);
-      assert.equal(await lighting.isDisabled(), true);
-      assert.equal(await lock.textContent(), "Unlock outputs");
-      await lock.click();
-      await desk.waitForFunction(() => !state.sandbox);
+      assert.equal(await desk.locator("#arm,#releaseAll,#rehearsal").count(), 0);
+      await desk.click("#outputToggle");
+      await desk.getByText("No claimed engines", {exact:true}).waitFor();
+      assert.ok(await desk.isDisabled("#obsOutput"));
+      await desk.click("#lightOutput");
+      await desk.waitForSelector("#question[open]");
+      await desk.keyboard.press("Escape");
+      assert.equal(await desk.isChecked("#lightOutput"), false);
       assert.equal((await api("state")).armed, false);
+      await desk.keyboard.press("Escape");
       await desk.click('[data-mode="play"]');
       await desk.waitForFunction(() => state.playing[0]);
-      const rev = (await api("state")).rev;
-      await desk.click("#releaseAll");
-      await desk.waitForFunction((r) => state.rev > r, rev);
+      await edit("stopLighting", {});
       const stopped = await api("state");
-      assert.ok(stopped.playing[0] && !stopped.armed && !stopped.sandbox);
+      assert.ok(stopped.playing[0] && !stopped.armed);
+      await desk.waitForFunction(rev => state.rev >= rev, stopped.rev);
       await desk.click('[data-mode="stop"]');
       await desk.waitForFunction(() => !state.playing[0] && state.positions[0] === 0);
-      console.log("Header output stop, lock, unlock and transport independence passed");
+      const engines = ["Front", "Rear"].map(name => ({
+        name, handle:name, claimed:true, online:true, report:{boot:"test"},
+        active:true, config:{outputs:[{enabled:true}]}, startTicket:"start-"+name,
+      }));
+      const requests = [];
+      await desk.route("**/playback/link", async route => {
+        if (route.request().method() === "POST") {
+          const action = route.request().postDataJSON();
+          requests.push(action);
+          engines.find(d => d.handle === action.handle).active = action.run;
+        }
+        await route.fulfill({json:engines});
+      });
+      await desk.click("#outputToggle");
+      await desk.getByRole("checkbox",{name:/Front/}).click();
+      await desk.waitForSelector("#playbackOutputs input:not(:checked)");
+      assert.ok(await desk.getByRole("checkbox",{name:/Rear/}).isChecked());
+      await desk.getByRole("checkbox",{name:/Front/}).click();
+      const started = desk.waitForResponse(r => r.url().endsWith("/playback/link") && r.request().method() === "POST");
+      await desk.click('#question button[value="ok"]');
+      await started;
+      if (!(await desk.isVisible("#outputMenu"))) await desk.click("#outputToggle");
+      await desk.waitForFunction(() => document.querySelectorAll("#playbackOutputs input:checked").length === 2);
+      assert.deepEqual(requests, [false,true].map(run => ({handle:"Front",run,startTicket:"start-Front"})));
+      await desk.keyboard.press("Escape");
+      await desk.unroute("**/playback/link");
+      console.log("Outputs menu, cancellation, isolated Playback and transport independence passed");
       await clips.first().click();
       await clips.nth(1).click({modifiers:["Control"]});
       assert.equal(await desk.locator(".trackLane .picked").count(),2);
@@ -302,6 +327,8 @@ async function run() {
     await api("playback/link",{handle,claim:true,output:"Program",config});
     await page.waitForFunction(()=>data?.clock?.clips?.[0]?.ready);
     await api("playback/link",{handle,run:true,startTicket:(await device()).startTicket});
+    await edit("stopLighting", {});
+    assert.equal((await api("state")).playbackActive, 1);
     await page.evaluate(()=>{
       window.readBars=()=>{
         let n=0;

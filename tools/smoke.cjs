@@ -98,6 +98,7 @@ async function run(protocol,port,multicast=false){
   eq((await state()).obs.timeline,null);await edit("undo");await e("obs");
   await transport("play");await sleep(120);
   const synced=await state();eq(synced.obs.timeline,"Act");a(!synced.armed&&synced.positions[0]>0);
+  await edit("stopLighting",{});eq((await state()).obs.timeline,"Act");a((await state()).playing[0]);
   await transport("stop");await arm(false);eq((await state()).obs.timeline,null);
   eq(await resolve("23 + 21 Thru 22"),[23,21,22]);
   const tracks=async()=>(await state()).show.timelines[0].tracks;
