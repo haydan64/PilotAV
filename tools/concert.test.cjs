@@ -203,8 +203,11 @@ async function run() {
       await desk.getByText("No claimed engines", {exact:true}).waitFor();
       assert.ok(await desk.isDisabled("#obsOutput"));
       await desk.click("#lightOutput");
-      await desk.waitForSelector("#question[open]");
-      await desk.keyboard.press("Escape");
+      await desk.waitForFunction(() => state.armed && !busy);
+      assert.equal(await desk.isVisible("#question"), false);
+      assert.ok(await desk.isChecked("#lightOutput"));
+      await desk.click("#lightOutput");
+      await desk.waitForFunction(() => !state.armed && !busy);
       assert.equal(await desk.isChecked("#lightOutput"), false);
       assert.equal((await api("state")).armed, false);
       await desk.keyboard.press("Escape");
@@ -242,7 +245,7 @@ async function run() {
       assert.deepEqual(requests, [false,true].map(run => ({handle:"Front",run,startTicket:"start-Front"})));
       await desk.keyboard.press("Escape");
       await desk.unroute("**/playback/link");
-      console.log("Outputs menu, cancellation, isolated Playback and transport independence passed");
+      console.log("Outputs menu, one-click lighting, isolated Playback and transport independence passed");
       await clips.first().click();
       await clips.nth(1).click({modifiers:["Control"]});
       assert.equal(await desk.locator(".trackLane .picked").count(),2);

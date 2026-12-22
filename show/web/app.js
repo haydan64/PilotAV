@@ -1380,13 +1380,6 @@ $("lightingSettings").onclick = () => {
     return tell("Use priority 0-200");
   send({op:"lighting", settings});
 };
-async function enableLighting() {
-  const rev = state.rev;
-  if (await ask("Send the current lighting look to " + state.destination +
-      " via " + state.protocol + " on " + state.interface + " now?"))
-    return send({ op: "arm", enable: true, rev });
-}
-
 let multi = [], copiedSet = null;
 let selectedClip = null,
   clipboard = null,
@@ -4612,7 +4605,7 @@ function drawOutputChecks() {
 $("lightOutput").onchange = (e) => {
   const start = e.target.checked;
   drawOutputChecks();
-  return start ? enableLighting() : send({ op: "stopLighting" });
+  return send(start ? { op: "arm", enable: true } : { op: "stopLighting" });
 };
 $("obsOutput").onchange = (e) => {
   const start = e.target.checked;

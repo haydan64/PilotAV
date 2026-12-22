@@ -44,7 +44,7 @@ Open Status in a second tab. Show Engine reports actual cycle intervals, includi
 
 ## Output safety and show compatibility
 
-Open **Outputs** in the header. Check an output and confirm to start it. Uncheck it to stop it independently. Timeline transport continues.
+Open **Outputs** in the header. Checking **Lighting** starts transmission immediately. OBS and Playback still ask for confirmation. Uncheck it to stop it independently. Timeline transport continues.
 
 - **Lighting** controls DMX transmission. Other lighting sources can take over when you stop sending.
 - **OBS control** links one timeline with an OBS track. Releasing control leaves OBS on its current scene.
