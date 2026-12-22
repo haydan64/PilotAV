@@ -534,7 +534,7 @@
               <option>59.94</option><option>59.94 DF</option><option>60</option>
             </select><button id="prevFrame" title="Previous main frame">−1f</button>
             <button id="clock">00:00:00:00</button><button id="nextFrame" title="Next main frame">+1f</button
-            ><span id="transportState"></span><button data-mode="release">Release</button><button data-mode="stop">■</button
+            ><span id="transportState"></span><button id="timelineControl" disabled>Capture</button><button data-mode="stop">■</button
             ><button data-mode="play" class="primary">▶ Play</button
             ><button data-mode="pause">Ⅱ</button
             ><button
@@ -542,13 +542,6 @@
               title="Start a held cue or advance to the next marker"
             >
               Next cue
-            </button>
-            <button
-              id="previewLights"
-              aria-pressed="false"
-              title="Show lighting at the paused playhead. Changes live lights when armed."
-            >
-              Preview lights
             </button>
             <span class="space"></span><button id="undo">Undo</button
             ><button id="redo">Redo</button>

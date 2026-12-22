@@ -19,12 +19,17 @@ function suggestCue(markers, time) {
   }
   return n;
 }
-if (typeof module !== "undefined") module.exports = { suggestCue };
+// A lighting capture overlays a stopped clock without changing its transport.
+function lightingState(transport, captured) {
+  if (transport === "Playing" || transport === "Holding") return transport;
+  return captured ? "Captured" : transport;
+}
+if (typeof module !== "undefined") module.exports = { suggestCue, lightingState };
 
 function installTimelineCues() {
   const dialog = $("timelineCue"),
     jump = $("cueJump"),
-    preview = $("previewLights");
+    control = $("timelineControl");
   let editing,
     pending = false;
   const operator = () => state.user === "operator";
@@ -37,11 +42,18 @@ function installTimelineCues() {
     (m.pause ? "Pause" : "Continue") +
     (m.repeat ? " · Loop" : "");
   function draw(t, changed) {
-    const enabled = !!t && operator(),
-      active = !!t && state.preview === t.name;
-    preview.disabled = $("marker").disabled = !enabled;
-    preview.setAttribute("aria-pressed", String(active));
-    preview.textContent = active ? "Preview on" : "Preview lights";
+    const enabled = !!t && operator();
+    const status = t ? lightingState(state.transport[index()], state.preview === t.name) : "";
+    const release = ["Playing", "Holding", "Captured"].includes(status);
+    $("transportState").textContent = status;
+    control.disabled = $("marker").disabled = !enabled;
+    control.textContent = release ? "Release" : "Capture";
+    control.title = release
+      ? "Release timeline lighting and leave the playhead here"
+      : "Show lighting at this playhead without playing. Changes live lights when armed.";
+    control.onclick = () => release
+      ? editTime("transport", { mode: "release" })
+      : send({ op: "preview", index: index() });
     if (!changed) return;
     const old = jump.dataset.timeline === t?.name ? jump.value : "";
     jump.dataset.timeline = t?.name ?? "";
@@ -270,10 +282,5 @@ function installTimelineCues() {
   $("cueEdit").onclick = () => edit(selected());
   $("cueGo").onclick = () => go(selected());
   $("releasePreview").onclick = () => send({ op: "preview", index: null });
-  preview.onclick = () =>
-    send({
-      op: "preview",
-      index: state.preview === current().name ? null : index(),
-    });
   return { draw, flags, add, edit, go };
 }

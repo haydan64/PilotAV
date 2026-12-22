@@ -929,11 +929,12 @@ function draw(changed, frameChanged = true) {
   if (state.pendingStops) $("mode").textContent += " / STOP UNCONFIRMED " + state.pendingStops;
   if (state.playbackActive) $("mode").textContent += " / Playback " + state.playbackActive;
   const endPreview = $("releasePreview");
-  endPreview.hidden = !state.preview;
+  const captured = show.timelines.findIndex((t) => t.name === state.preview);
+  endPreview.hidden = captured < 0 || lightingState(state.transport[captured], true) !== "Captured";
   endPreview.disabled = user !== "operator";
   if (state.preview)
     endPreview.textContent =
-      (endPreview.disabled ? "Preview · " : "End preview · ") + state.preview;
+      (endPreview.disabled ? "Captured · " : "Release · ") + state.preview;
   const release = $("releaseLocate");
   release.hidden = !state.locating;
   release.disabled = user !== "operator";
@@ -1280,7 +1281,7 @@ function renderStatus() {
     const order = show.timelines.map((t, i) => [
       "Timeline " + (i + 1),
       t.name,
-      state.transport[i],
+      lightingState(state.transport[i], state.preview === t.name),
       t.position.toFixed(3) + " s",
     ]);
     order.push([
@@ -1834,7 +1835,6 @@ function renderTimeline(changed) {
       String(Math.floor(p / 60)).padStart(2, "0") +
       ":" +
       (p % 60).toFixed(3).padStart(6, "0");
-  $("transportState").textContent = state.transport[index()] || "";
   $("clock").style.color = state.playing[index()] ? "#a6ecc7" : "";
   if (!t) {
     drawWaveforms(null);

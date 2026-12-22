@@ -242,7 +242,6 @@ tr.on {
   box-shadow: inset 3px 0 var(--accent);
 }
 #releasePreview,
-#previewLights[aria-pressed="true"],
 #releaseLocate,
 #fixtures [data-locate][aria-pressed="true"] {
   background: var(--amber);

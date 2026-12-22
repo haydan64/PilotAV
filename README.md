@@ -56,7 +56,7 @@ See the [section review and operator guide](docs/concert-review.md) for graph an
 
 ## Paused lighting and timeline cues
 
-Choose **Preview lights** beside **Next cue** to send the selected timeline’s lighting at the paused playhead. Scrubbing, editing clips and paused cue holds update the look. Armed output changes the physical lights. The toggle itself leaves the clock and OBS alone. One timeline can preview at a time, respecting normal timeline priority. Preview stays out of recorded snapshots. Click **End preview** in the header to release it from any workspace. Stop on that timeline, arming, disarming, opening a show or restarting also clears preview.
+Choose **Capture** beside the transport state to show lighting at the current playhead without starting playback. The button switches to **Release** while captured, playing or holding. Scrubbing and editing update captured lighting, including live lights when armed. One timeline can capture paused lighting at a time, respecting normal timeline priority. Capture stays out of recorded snapshots. Use **Release** in the header to end a capture from another workspace. Stop on that timeline, arming, disarming, opening a show or restarting also clears capture.
 
 Choose **+ Cue** at the playhead or right-click the ruler and choose **Add cue here**. Set a number, name, time, arrival behavior and optional loop. The first marker at zero defaults to Cue 0. Between cues 0 and 1 the editor suggests 0.5. Drag a ruler flag to move a cue without seeking. It snaps to clip starts and ends across tracks, including OBS scene starts. Hold Ctrl for free movement or press Escape to cancel. Click the flag or use the cue list and **Edit cue** to edit its time, renumber or delete it.
 
